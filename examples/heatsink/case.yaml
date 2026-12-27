@@ -1,0 +1,13 @@
+title: 芯片散热器，30 W 风冷
+physics: heat
+bodies:
+  air: {material: air}
+  heatsink: {material: aluminium}
+  chip: {material: silicon, heat: 30}
+boundaries:
+  inlet: {type: inlet, velocity: 3, temperature: 25 C}
+  outlet: {type: outlet}
+  duct: {type: wall}
+  chip_bottom: {type: wall}
+mesh:
+  quality: coarse

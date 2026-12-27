@@ -1,0 +1,19 @@
+# 给 Mac 版编译 cfMesh（Mac 的 OpenFOAM 包里没有它）。只在换 OpenFOAM 或 cfMesh 版本时手动运行一次，结果放进 打包/cfmesh-mac-arm64.tar.xz
+name: Mac 编译 cfMesh
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    name: 编译
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash 打包/cfmesh_mac.sh "$PWD/cfmesh-mac-arm64.tar.xz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cfmesh-mac
+          path: cfmesh-mac-arm64.tar.xz
+          compression-level: 0
+          retention-days: 1

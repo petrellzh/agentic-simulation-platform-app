@@ -1,0 +1,6 @@
+D = param("D", 50, "内径", lo=10, hi=200)
+R = param("R", 75, "弯曲半径", lo=40, hi=300)
+L = param("L", 200, "弯头前后直管长", lo=50, hi=600)
+path = cq.Workplane("XZ").lineTo(L, 0).radiusArc((L + R, R), -R).lineTo(L + R, R + L)
+fluid("water", cq.Workplane("YZ").circle(D / 2).sweep(path))
+name("inlet", "<X"); name("outlet", ">Z"); name("wall", rest=True)

@@ -1,0 +1,3 @@
+-r ../requirements.txt
+pyobjc-core==13.1
+pyobjc-framework-cocoa==13.1

@@ -1,0 +1,14 @@
+title: 风道里的弹性挡板
+physics: fsi
+bodies:
+  air: {material: air}
+  flap: {material: {rho: 1150, E: 20e6, nu: 0.45}}
+boundaries:
+  inlet: {type: inlet, velocity: 15}
+  outlet: {type: outlet}
+  wall: {type: wall}
+  root: {type: fixed}
+structure: {nonlinear: true}
+fsi: {mode: two-way}
+mesh:
+  quality: coarse

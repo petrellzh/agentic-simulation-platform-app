@@ -1,0 +1,12 @@
+title: 方腔自然对流
+physics: heat
+gravity: true
+bodies:
+  air: {material: air}
+boundaries:
+  hot: {type: wall, temperature: 60 C}
+  cold: {type: wall, temperature: 20 C}
+  wall: {type: wall}
+mesh:
+  quality: medium
+  layers: {n: 8, first: 0.15, faces: [hot, cold]}

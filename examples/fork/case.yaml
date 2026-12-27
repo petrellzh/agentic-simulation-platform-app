@@ -1,0 +1,11 @@
+title: 音叉的固有频率
+physics: structure
+bodies:
+  fork: {material: steel}
+boundaries:
+  handle: {type: fixed}
+structure:
+  analysis: modal
+  modes: 8
+mesh:
+  quality: medium

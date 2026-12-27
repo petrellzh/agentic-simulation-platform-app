@@ -1,0 +1,12 @@
+# 传热
+- 类型：强制对流（给入口）、自然对流（gravity: true，封闭腔或 opening 开口）、共轭传热（fluid + solid，接触面自动耦合）、纯导热（只有 solid）。都用 physics: heat。
+- 发热：芯片一类用 bodies.X.heat（总功率 W）；表面加热用边界 heat（总功率）或 heat_flux。
+- 外表面散热到环境：convection: {h, temperature}。自然冷却的外壳常用 h = 5～10，风冷 20～100。
+- 接触热阻：contact_resistance，导热硅脂约 1e-5～5e-5 m²K/W。
+- 自然对流开口：四周和顶面用 opening，计算域比物体大 3 倍以上；温差大或有高温面时加 radiation: true，自然对流里辐射常占三到五成，不能忽略。
+- 液冷冷板：流道是 fluid，冷板是 solid，进口给 flow（如 "2 L/min"）和 temperature。
+- 薄层（硅脂、镀层）不要画出来，用 contact_resistance = 厚度/导热系数。
+- 网格：流体贴壁要有边界层网格；翅片、流道的缝隙至少 6～8 个单元。关注温度时先看“热量收支误差”，应小于 1%～2%。
+- 瞬态加热：time: {end: 秒}，heat 可以写 table。
+- 结果口径：热阻 = (最高温度 − 来流温度) / 功率；换热系数以来流温度为参考，管内流动要用混合温度换算 Nu，可以用 python 里的 r.bulk("T", 面)。
+- 校核用的经验值：管内层流 Nu = 3.66（等壁温）、4.36（等热流）；湍流 Nu = 0.023 Re^0.8 Pr^0.4；平板层流 Nu = 0.664 Re^0.5 Pr^0.33；方腔自然对流 Ra=1e5 时 Nu ≈ 4.52，Ra=1e6 时 ≈ 8.83（空气）。

@@ -1,0 +1,21 @@
+title: 圆柱绕流 Re=100
+physics: flow
+turbulence: laminar
+bodies:
+  air: {material: air}
+boundaries:
+  inlet: {type: inlet, velocity: 0.156}
+  outlet: {type: outlet}
+  far: {type: symmetry}
+  cylinder: {type: wall}
+time:
+  end: 7
+  save: 70
+  average_from: 4
+mesh:
+  quality: medium
+  refine:
+    - {box: [[-10, -15], [130, 15]], size: 1}
+monitor:
+  forces:
+    - {name: cylinder, faces: [cylinder], velocity: 0.156, length: 0.01, area: 0.01}

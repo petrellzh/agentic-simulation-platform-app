@@ -1,0 +1,11 @@
+t = param("t", 8, "板厚", lo=3, hi=20)
+r = param("r", 10, "内圆角", lo=2, hi=25)
+L, H, B = 100, 80, 60
+prof = (cq.Workplane("XZ").polyline([(0, 0), (L, 0), (L, t), (t, t), (t, H), (0, H)]).close().extrude(B / 2, both=True))
+body = prof.edges(cq.selectors.NearestToPointSelector((t, 0, t))).fillet(r)
+body = body.cut(cq.Workplane("YZ").pushPoints([(-18, 60), (18, 60)]).circle(5.5).extrude(3 * t, both=True))
+body = body.cut(cq.Workplane("XY").center(L - 18, 0).circle(6).extrude(3 * t, both=True))
+solid("bracket", body)
+name("bolts", where=lambda f: f.kind == "cylinder" and abs(f.normal[0]) < 0.5 and f.center[2] > 50)
+name("load", where=lambda f: f.kind == "cylinder" and f.center[0] > 60)
+name("free", rest=True)

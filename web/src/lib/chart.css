@@ -1,0 +1,38 @@
+/* 图表的样式，界面和报告共用 */
+:root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; --c6: #008a17; --c7: #6a4ce2; --c8: #ec4647;
+  --ch-bg: #ffffff; --ch-ink: #191919; --ch-sub: #666666; --ch-grid: #e7e7e7; --ch-axis: #c2c2c2; }
+:root[data-theme="dark"] { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; --c6: #0aac23; --c7: #9887ef; --c8: #eb6263;
+  --ch-bg: #191919; --ch-ink: #efefef; --ch-sub: #9c9c9c; --ch-grid: #303030; --ch-axis: #474747; }
+.chart { font: 12px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--ch-ink); min-width: 0; }
+.chart-head { display: flex; align-items: baseline; gap: 12px; }
+.chart-title { font-weight: 600; font-size: 13px; flex: 1; min-width: 0; }
+.chart-tools { display: flex; gap: 10px; opacity: 0; transition: opacity .15s; }
+.chart:hover .chart-tools, .chart-tools:focus-within { opacity: 1; }
+.chart-tools button { all: unset; cursor: pointer; color: var(--ch-sub); font-size: 12px; }
+.chart-tools button:hover, .chart-tools button:focus-visible { color: var(--ch-ink); text-decoration: underline; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 2px 16px; color: var(--ch-sub); margin: 4px 0 2px; }
+.chart-key { display: flex; align-items: center; gap: 6px; }
+.chart-key i, .chart-tip-r i { width: 14px; height: 2px; border-radius: 1px; flex: none; }
+.chart-key i.dot { width: 9px; height: 9px; border-radius: 3px; }
+.chart-key i.dash { -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px); mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px); }
+.chart-plot { position: relative; }
+.chart-plot svg { display: block; width: 100%; overflow: visible; }
+.chart text { font: 11.5px system-ui, -apple-system, "PingFang SC", sans-serif; fill: var(--ch-sub); font-variant-numeric: tabular-nums; }
+.chart text.val { fill: var(--ch-ink); }
+.chart .grid { stroke: var(--ch-grid); stroke-width: 1; }
+.chart .base { stroke: var(--ch-axis); stroke-width: 1; }
+.chart .cross { stroke: var(--ch-axis); stroke-width: 1; pointer-events: none; }
+.chart .ref { stroke: var(--ch-sub); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.chart .ln { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .pt { stroke: var(--ch-bg); stroke-width: 2; pointer-events: none; }
+.chart .pt.many { stroke: none; opacity: .6; }
+.chart-tip { position: absolute; pointer-events: none; background: var(--ch-bg); border: 1px solid var(--ch-grid); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .12); padding: 7px 10px; white-space: nowrap; z-index: 5; }
+.chart-tip-x { color: var(--ch-sub); margin-bottom: 2px; }
+.chart-tip-r { display: flex; align-items: center; gap: 7px; }
+.chart-tip-r .v { font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart-tip-r .n { color: var(--ch-sub); }
+.chart-table { max-height: 340px; overflow: auto; }
+.chart-table table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.chart-table th, .chart-table td { padding: 3px 14px 3px 0; text-align: right; border-bottom: 1px solid var(--ch-grid); }
+.chart-table th { position: sticky; top: 0; background: var(--ch-bg); font-weight: 600; }
+.chart-note { color: var(--ch-sub); margin-top: 4px; }

@@ -1,0 +1,9 @@
+title: L 形钢支架，端部 800 N
+physics: structure
+bodies:
+  bracket: {material: Q235}
+boundaries:
+  bolts: {type: fixed}
+  load: {type: force, value: [0, 0, -800]}
+mesh:
+  quality: medium

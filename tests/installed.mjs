@@ -1,0 +1,95 @@
+// 检查装好的软件：打开真正的窗口，像用户一样点按钮走完第一次使用、跑示例、出报告，截图，退出，再打开一次。Windows、Mac、Linux 通用，不需要大模型。
+// 用法：node tests/installed.mjs 程序位置 输出文件夹 [示例名…]     需要 Node 22 以上
+import { spawn, execSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const [, , exe, out, ...names] = process.argv, WIN = process.platform === "win32", MAC = process.platform === "darwin", PORT = +(process.env.PORT || 9333);
+const data = path.join(os.homedir(), "仿真 测试"), sleep = (s) => new Promise((r) => setTimeout(r, s * 1000)), EX = path.join(import.meta.dirname, "..", "examples");
+fs.mkdirSync(out, { recursive: true }); fs.rmSync(data, { recursive: true, force: true });
+// 用一段录音当话筒。Mac 上要人点系统的话筒授权，只直接检查识别
+const WAV = path.resolve(out, "voice.wav"), MIC = MAC ? [] : ["--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${WAV}%noloop`];
+fs.copyFileSync(path.join(import.meta.dirname, "语音.wav"), WAV);
+const bad = [], rows = [], errs = [], say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a), check = (ok, what) => { say(ok ? "通过  " : "没通过", what); if (!ok) bad.push(what); return ok; };
+const until = async (f, s, step = 0.5) => { for (let t = 0; t < s; t += step) { const v = await f(); if (v) return v; await sleep(step); } return null; };
+
+// ---- 控制窗口
+let app, ws, id = 0, shots = 0; const wait = new Map();
+const send = (method, params = {}) => new Promise((r, no) => { const k = ++id, t = setTimeout(() => { wait.delete(k); no(new Error("软件 3 分钟没有应答")); }, 180000); wait.set(k, (d) => { clearTimeout(t); r(d); }); ws.send(JSON.stringify({ id: k, method, params })); });
+const js = async (e) => { const r = await send("Runtime.evaluate", { expression: `(async()=>{${e}})()`, awaitPromise: true, returnByValue: true }); if (!r.result || r.result.exceptionDetails) throw new Error(JSON.stringify(r.error || r.result.exceptionDetails.exception?.description).slice(0, 600)); return r.result.result.value; };
+const api = (m, p, b) => js(`const r=await fetch(${JSON.stringify(p)},{method:${JSON.stringify(m)},headers:{"content-type":"application/json"},body:${b === undefined ? "undefined" : JSON.stringify(JSON.stringify(b))}});const t=await r.text();if(!r.ok)throw new Error(t.slice(0,500));return JSON.parse(t)`);
+const text = () => js("return document.body?.innerText||''");
+const shot = async (n) => { const r = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(out, `${String(++shots).padStart(2, "0")}-${n}.png`), Buffer.from(r.result.data, "base64")); };
+const desk = (n) => { const f = path.resolve(out, `桌面-${n}.png`); try { if (WIN) execSync(`powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${f}')"`); else if (MAC) execSync(`screencapture -x "${f}"`); } catch (e) { say("桌面截图没有成功：", String(e.message).slice(0, 200)); } };
+async function click(s, sel = "button,label") {
+  const p = await until(() => js(`const q=[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e=>e.offsetParent&&!e.disabled&&(e.innerText.trim()===${JSON.stringify(s)}||e.title===${JSON.stringify(s)}||e.querySelector("b")?.innerText===${JSON.stringify(s)}));if(!q.length)return null;q[0].scrollIntoView({block:"nearest"});const b=q[0].getBoundingClientRect();return [b.left+b.width/2,b.top+b.height/2]`), 10);
+  if (!p) throw new Error(`界面上没有“${s}”`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: p[0], y: p[1], button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+  await sleep(0.5);
+}
+
+async function open() {
+  const t0 = Date.now(), me = (app = spawn(exe, [`--remote-debugging-port=${PORT}`, ...MIC], { env: { ...process.env, SIM_DATA: data, SIM_QUIET: "1" }, stdio: ["ignore", "pipe", "pipe"] }));
+  let log = ""; for (const s of [me.stdout, me.stderr]) s.on("data", (b) => { log += b; }); me.on("exit", (c) => { me.done = true; if (c) { say("窗口程序的退出代码", c); console.log(log.slice(-3000)); } });
+  const t = await until(async () => { if (me.done) return "x"; try { return (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === "page" && x.url.startsWith("http://127.0.0.1")); } catch { return null; } }, 180, 0.25);
+  if (!t?.webSocketDebuggerUrl) { desk("没有打开"); console.log(log.slice(-4000)); throw new Error("窗口没有打开"); }
+  ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
+  ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id) { wait.get(d.id)?.(d); wait.delete(d.id); } else if (d.method === "Runtime.exceptionThrown") errs.push(d.params.exceptionDetails.exception?.description?.slice(0, 400) || d.params.exceptionDetails.text); };
+  await send("Runtime.enable"); await send("Page.enable"); await until(() => js("return (document.body?.innerText||'').trim().length>20"), 30, 0.25);
+  return ((Date.now() - t0) / 1000).toFixed(0);
+}
+async function close() {
+  await Promise.race([send("Browser.close").catch(() => {}), sleep(2)]);
+  check(await until(() => app.done, 20), "退出后窗口程序正常结束"); await sleep(2);
+  const all = execSync(WIN ? "tasklist /FO CSV /NH" : "ps -axo comm=").toString().split("\n").map((l) => (WIN ? l.split('"')[1] || "" : l.trim()).split(/[\\/]/).pop()), left = all.filter((n) => /Foam|^ccx|mpiexec|mpirun|prterun|smpd|blockMesh|snappy|AgenticSim/i.test(n));
+  check(!left.length, "没有留下后台进程" + (left.length ? "：" + left.join("、") : ""));
+}
+const project = (p) => api("GET", `/api/projects/${p}`), idle = async (p, s) => { let k = 0; const q = await until(async () => { const x = await project(p); if (!x.running && !x.agent.busy) return x; if (++k % 60 === 0) say("      ", JSON.stringify(x.progress ?? x.running).slice(0, 260)); return null; }, s, 1); if (!q) throw new Error(`${s} 秒还没做完`); return q; };
+
+async function example(n) {
+  const title = JSON.parse(fs.readFileSync(path.join(EX, n, "示例.json"), "utf8")).title, old = (await api("GET", "/api/projects")).map((p) => p.id);
+  await click("新建项目"); await click(title, ".exs button");
+  const p = await until(async () => (await api("GET", "/api/projects")).find((x) => !old.includes(x.id)), 20); if (!p) throw new Error("没有建出项目");
+  await sleep(1); let q = await idle(p.id, 180); if (!check(q.case.status.geometry === "ok", `${title}：建出几何`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 800));
+  await click("几何", ".tabs button"); await sleep(3); await shot(`${n}-几何`);
+  await click("计算", ".tabs button"); const t0 = Date.now(); await click("开始计算"); await sleep(1.5); await shot(`${n}-计算`);
+  q = await idle(p.id, 2400); const s = Math.round((Date.now() - t0) / 1000);
+  if (!check(q.case.run && q.case.status.solve === "ok", `${title}：算完，用了 ${s} 秒`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 1500));
+  rows.push({ name: n, title, seconds: s, run: q.case.run, summary: await api("GET", `/api/projects/${p.id}/summary`) }); fs.writeFileSync(path.join(out, "结果.json"), JSON.stringify(rows, null, 1));
+  await click("网格", ".tabs button"); await sleep(3); await shot(`${n}-网格`);
+  await click("结果", ".tabs button"); await sleep(5); await shot(`${n}-结果`);
+  return p.id;
+}
+
+say(`第一次打开用了 ${await open()} 秒`); await sleep(1); await shot("第一次打开"); desk("第一次打开");
+check(/先接入一个大模型/.test(await text()), "第一次打开出现配置大模型的步骤");
+await click("先跳过，看看示例"); const done = await until(() => js("return [document.querySelectorAll('.solver .good-i').length,document.querySelectorAll('.solver .bad-i').length]").then((v) => (v[0] + v[1] >= 3 ? v : null)), 180); await shot("检查求解器");
+const sol = await api("GET", "/api/solvers"); if (!check(done && done[0] === 3 && sol.ok, "OpenFOAM、CalculiX、Gmsh 都能用")) console.log(JSON.stringify(sol, null, 1)); check(sol.items[0].parallel, "OpenFOAM 能多核并行");
+await click("下一步"); await click("开始使用"); await sleep(1); await shot("首页");
+const st = await api("GET", "/api/state"); say(`用 ${st.cores} 核（共 ${st.all_cores} 核），内存 ${st.memory.toFixed(0)} GB，数据放在 ${st.data}`); say("三维显示：", await js(`const g=document.createElement("canvas").getContext("webgl2");if(!g)return "不支持 WebGL2";const e=g.getExtension("WEBGL_debug_renderer_info");return g.getParameter(e?e.UNMASKED_RENDERER_WEBGL:g.RENDERER)`));
+
+let last; for (const n of names.length ? names : ["elbow"]) try { last = await example(n); } catch (e) { check(false, `示例 ${n}：${e.message}`); await shot(`${n}-没有成功`).catch(() => {}); }
+desk("算完");
+if (last) try {
+  const pcm = fs.readFileSync(WAV).subarray(44).toString("base64");
+  const [heard, ms] = await js(`const b=Uint8Array.from(atob("${pcm}"),(c)=>c.charCodeAt(0));await fetch("/api/voice/ready",{method:"POST"});const t=Date.now(),r=await fetch("/api/voice?last=1",{method:"POST",body:b});return [await r.text(),Date.now()-t]`);
+  if (!check(/湍流模型换成大涡模拟/.test(heard), `语音识别用了 ${ms} 毫秒：${heard.slice(0, 200)}`)) try { console.log(fs.readFileSync(path.join(st.data, ".日志", "语音识别.log"), "utf8").slice(-1500)); } catch {}
+  if (!MAC) {
+    await click("语音输入"); const t = await until(() => js("return document.querySelector('.composer textarea')?.value||''").then((v) => (/大涡模拟[^]*周期/.test(v) ? v : null)), 40); await shot("语音输入");
+    check(t, "对着话筒说话，输入框里出现文字：" + (t || (await text()).slice(-300)));
+    for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }); await sleep(1);
+  }
+} catch (e) { check(false, "语音输入：" + e.message); await shot("语音没有成功").catch(() => {}); }
+if (last) try {
+  await click("报告", ".tabs button"); await click("生成报告"); await sleep(1); let q = await idle(last, 300); await sleep(3); await shot("报告");
+  const to = path.join(os.homedir(), "导出 测试"); fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to);
+  const r = await api("POST", `/api/projects/${last}/export`, { what: ["report", "pictures", "csv", "vtk", "case", "step", "stl", "project"], to }), all = fs.readdirSync(to, { recursive: true }), f = all.find((x) => x.endsWith("报告.html")), h = f ? fs.readFileSync(path.join(to, f), "utf8") : "";
+  const miss = [".vtu", ".csv", ".step", ".stl", "geometry.py", "case.yaml"].filter((x) => !all.some((y) => y.endsWith(x))); check(r.count > 5 && !miss.length, `导出 ${r.count} 个文件，${(r.size / 1e6).toFixed(1)} MB` + (miss.length ? "，缺 " + miss.join("、") : "")); if (check(h.length > 50000 && /<img /.test(h), `报告：${(h.length / 1e6).toFixed(1)} MB，${(h.match(/<img /g) || []).length} 张图`)) fs.copyFileSync(path.join(to, f), path.join(out, "报告.html")); else console.log(all.slice(0, 60).join("\n"), JSON.stringify(q.messages.slice(-1)).slice(0, 1500));
+  const n0 = (await api("GET", "/api/projects")).length; await api("DELETE", `/api/projects/${last}`); check((await api("GET", "/api/projects")).length === n0 - 1, "删掉的项目放进了系统的废纸篓或回收站");
+} catch (e) { check(false, "报告、导出、删除：" + e.message); await shot("没有成功").catch(() => {}); }
+await close();
+say(`第二次打开用了 ${await open()} 秒`); await sleep(2); check(/想仿真什么|开始计算|几何/.test(await text()) && !/先接入一个大模型/.test(await text()), "第二次打开直接进入主界面"); await shot("第二次打开"); await close();
+check(!errs.length, "界面没有报错" + (errs.length ? "：" + [...new Set(errs)].join("；").slice(0, 800) : ""));
+const lf = path.join(data, ".日志", "后台服务.log"); if (fs.existsSync(lf)) { const t = fs.readFileSync(lf, "utf8"); fs.writeFileSync(path.join(out, "后台服务.log"), t); check(!/Traceback/.test(t), "后台没有报错"); if (/Traceback/.test(t)) console.log(t.slice(-3000)); }
+console.log(bad.length ? `\n${bad.length} 项没有通过：\n` + bad.join("\n") : "\n全部通过"); process.exit(bad.length ? 1 : 0);

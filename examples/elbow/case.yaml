@@ -1,0 +1,10 @@
+title: 90° 弯管内流
+physics: flow
+bodies:
+  water: {material: water}
+boundaries:
+  inlet: {type: inlet, velocity: 2}
+  outlet: {type: outlet}
+  wall: {type: wall}
+mesh:
+  quality: medium

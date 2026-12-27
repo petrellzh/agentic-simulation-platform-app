@@ -1,0 +1,141 @@
+# 做 Mac 安装包，再在真正的苹果芯片 Mac 上打开、运行、核对。手动启动：Actions › Mac 安装包 › Run workflow
+# 安装包放进草稿 Release，名字是软件的版本号；检查通过以后，自己到 Releases 页面点发布
+name: Mac 安装包
+on:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: 检查做多少。window 只打开窗口、跑示例；part 再加四分之一的标准算例；full 做全套
+        type: choice
+        options: [window, part, full]
+        default: part
+permissions:
+  contents: write                                 # 草稿 Release 只有能写的人才看得到
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+  APP: /Applications/Agentic Simulation Platform.app
+  GH_REPO: ${{ github.repository }}
+jobs:
+  build:
+    name: 打包
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: 版本号
+        id: tag
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          t="v$(jq -r .version desktop/package.json)"
+          if [ "$(gh release view "$t" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+            echo "::error::$t 已经发布，先改版本号（desktop/package.json、打包/common.py、server/app.py、web/package.json）"; exit 1
+          fi
+          echo "tag=$t" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: which zstd || brew install zstd
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: web
+      - uses: actions/cache@v6
+        with:
+          path: dl
+          key: mac-${{ hashFiles('打包/原料.json', 'requirements.txt', '打包/requirements-mac.txt') }}
+      - run: python 打包/mac.py --cache dl --out out
+      - name: 放进草稿 Release
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ steps.tag.outputs.tag }}" }
+        run: |
+          gh release view "$TAG" --json isDraft >/dev/null 2>&1 || gh release create "$TAG" --draft --title "$TAG" --notes "" --target "$GITHUB_SHA"
+          gh release upload "$TAG" out/*-"${TAG#v}"-mac-arm64.zip --clobber
+          shasum -a 256 out/*-mac-arm64.zip
+
+  window:
+    name: 打开窗口、跑示例
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.checks == 'full' && '["macos-15", "macos-26"]' || '["macos-15"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: 取安装包，解压到“应用程序”
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.build.outputs.tag }}" }
+        run: |
+          gh release download "$TAG" -p "*-mac-arm64.zip" -D mac
+          ditto -x -k mac/*.zip /Applications
+          codesign --verify --deep --strict "$APP" && echo 签名完整
+          sw_vers; sysctl -n machdep.cpu.brand_string
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - name: 打开窗口，跑示例
+        run: node tests/installed.mjs "$APP/Contents/MacOS/AgenticSimulationPlatform" shots elbow bracket heatsink flap
+      - name: 用过以后签名仍然完整，没有程序崩溃
+        if: always()
+        run: |
+          codesign --verify --deep --strict "$APP" && echo 签名完整
+          ls ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | grep -i "agentic\|foam\|mesh\|ccx\|python\|electron" && exit 1 || echo 没有崩溃记录
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        if: always()
+        with: { name: "截图-${{ matrix.os }}", path: shots, retention-days: 7 }
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        if: failure() || cancelled()
+        with: { name: "求解日志-${{ matrix.os }}", path: "~/仿真 测试/**/log.*", retention-days: 7 }
+
+  bench:
+    name: 标准算例
+    needs: build
+    if: inputs.checks != 'window'
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.checks == 'full' && '[0, 1, 2, 3]' || '[1]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: 取安装包，解压到“应用程序”
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.build.outputs.tag }}" }
+        run: |
+          gh release download "$TAG" -p "*-mac-arm64.zip" -D mac
+          ditto -x -k mac/*.zip /Applications
+          r="$APP/Contents/Resources"
+          printf '%s\n' "PY=$r/python/bin/python3.12" "SIM_RUNTIME=$r/solvers" "SIM_DATA=$HOME/数据" >> "$GITHUB_ENV"
+      - name: 导入七种格式的几何文件
+        if: matrix.part == 1
+        run: '"$PY" tests/imports.py'
+      - name: 每种网格方法、修补、语音、官方算例
+        if: always() && matrix.part == 1 && env.PY != ''
+        run: '"$PY" tests/features.py'
+      - name: 和理论解、基准数据对比
+        if: always() && env.PY != ''
+        run: '"$PY" tests/validate.py -j1 --part=${{ matrix.part }}/4'
+      - name: 湍流模型、数值格式、壁面函数、高速
+        if: always() && env.PY != ''
+        run: '"$PY" tests/models.py --part=${{ matrix.part }}/4'
+      - name: 每个求解程序各算一个官方算例
+        if: always() && env.PY != '' && matrix.part == 1
+        run: '"$PY" tests/programs.py --jobs 2 --limit 300'
+      - name: 几种设置搭配起来算
+        if: always() && env.PY != '' && matrix.part == 1
+        run: '"$PY" tests/combos.py 传热，整个区域多孔 传热，局部热源 可压缩，旋转区'
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        if: always()
+        with: { name: "算例-${{ matrix.part }}", path: "tests/验证结果/结果.json", retention-days: 7 }
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        if: failure()
+        with: { name: "日志-${{ matrix.part }}", path: "tests/验证结果/**/log.*", retention-days: 7 }

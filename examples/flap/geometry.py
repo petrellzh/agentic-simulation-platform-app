@@ -1,0 +1,7 @@
+dimension(2)
+H = param("H", 100, "挡板高", lo=30, hi=150)
+t = param("t", 4, "挡板厚", lo=1, hi=10)
+flap = cq.Workplane("XY").rect(t, H).extrude(1).translate((0, H / 2, 0))
+fluid("air", cq.Workplane("XY").box(900, 200, 1, centered=False).translate((-200, 0, 0)))
+solid("flap", flap)
+name("inlet", "<X"); name("outlet", ">X"); name("root", "<Y", of="flap"); name("wall", rest=True)

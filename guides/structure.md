@@ -1,0 +1,15 @@
+# 结构
+- 约束要能限制住整体移动和转动。对称面用 symmetry。只固定一个方向：{type: fixed, x: true}。
+- 载荷：force 是整个面的合力（N，分量），pressure 压向表面为正，重力写 gravity: true（要有密度），转动写 bodies.X.rotate: {axis, center, rpm}。
+- 薄板受面内力用二维 plane: stress；很长的截面用 plane: strain；回转体用轴对称。
+- 应力集中：在圆角、孔边加密 mesh.refine: [{faces: [fillet], size: 0.5}]。尖角和约束边缘的应力会随加密无限增大（奇异），不能当结果，应该看离开它一小段距离的应力，或把圆角画出来。
+- 判断强度看离开奇异点的应力，或截面的名义应力（python 里 r.section）。脆性材料（铸铁、陶瓷）看最大主拉应力 s1，和抗拉强度比；塑性材料看米塞斯，和屈服强度比。
+- 位移超过厚度一半、薄膜、橡胶：structure: {nonlinear: true}。普通零件的变形远小于厚度时不要开：结果一样，却要分步迭代，慢 5～10 倍。
+- 塑性：材料里写 plastic: [[屈服应力, 0], [应力, 塑性应变], ...]（Pa，真应力），steps: 10。
+- 模态：analysis: modal。不写约束就是自由模态，前 6 阶为零频。
+- 屈曲：analysis: buckling，结果是载荷系数，临界载荷 = 系数 × 所加载荷。实际结构有缺陷，要留余量。
+- 瞬态：analysis: transient，time: {end, dt}，dt 取关心的最高频率周期的 1/20。
+- 谐响应：analysis: harmonic，frequency: [起, 止]（Hz，要包住关心的共振频率），damping: 0.02（阻尼比）。载荷写的是幅值。结果是各频率下的振幅，默认显示共振那一帧，“振幅—频率”曲线自动生成；要看某点的振幅就写 monitor.probes。
+- 瞬态、谐响应、分步加载都会自动记录最大位移、最大应力和 monitor.probes 各点位移的曲线，python 里用 r.history("max.D")、r.history("P1.Dz") 取（位移单位 m，应力 Pa）。
+- 热应力：均匀温度写 structure.temperature 和 reference_temperature。非均匀温度：先算传热（方案 main），再 new_case 一个结构方案，写 structure: {thermal_from: main}，温度自动插值过来。
+- 校核：悬臂梁 δ = FL³/3EI，σ = M/W；简支梁均布 5qL⁴/384EI；薄壁圆筒 σ = pr/t；一阶悬臂梁频率 f = 0.56 √(EI/ρA)/L²。

@@ -1,0 +1,14 @@
+# 流场
+- 计算域：外流用 around(物体) 的默认大小；阻塞比（物体迎风面积 / 域截面）小于 3%。
+- 二维翼型这类有升力的物体：来流保持水平，把物体转到迎角（naca(alpha=5)），上下边界用 symmetry。不要用 freestream，更不要用斜的来流：远场只有 8 倍弦长时，来流会被升力压偏，升力约少 7%，阻力约多 25%；非要用就把 side 加到 50 以上。计算域用 around 的默认值（20、30、20 倍），不要自己改小：10～15 倍时阻力偏大 3%～8%。
+- 内流入口前加 5～10 倍直径的直管段，或用 profile: developed；出口后留 5～10 倍直径，不要把出口放在回流区里。
+- 稳态还是瞬态：流线型物体、管流、换热用稳态。钝体（圆柱、方柱、建筑）在 Re > 50 会周期性脱涡，要涡街、脱涡频率、时均阻力就用瞬态：time: {end: 约 20 个流过时间 D/U 以上 + 10 个周期, average_from: 后一半}。圆柱脱涡周期约 5D/U。
+- 二维计算钝体高雷诺数时阻力会偏高（没有三维效应），要说明。
+- 湍流模型：默认 kOmegaSST，适合分离和逆压梯度；内流管道也可以 realizableKE；低湍流度翼型要转捩用 kOmegaSSTLM；强旋流用 SSG；要瞬态涡结构用 kOmegaSSTDDES 或 WALE（三维、细网格、瞬态）。其余的看专题 methods。
+- 壁面网格：默认自动。需要准确的摩擦、分离点、升力、换热时写 mesh: {layers: {y_plus: 1}}（解析到壁面）；高雷诺数三维外流可以 {y_plus: 40}（壁面函数）。避开 3～30。kEpsilon、realizableKE、RNGkEpsilon 只能配壁面函数，默认已经按 y+ 约 40 划，不要给它们写 y_plus: 1；LaunderSharmaKE、kOmegaSSTLM 相反，三维要写 y_plus: 1。
+- 升阻力：一定写 monitor.forces，velocity、length、area 用参考值；二维 area = 特征长度 × 1 m。阻力方向沿来流，有攻角时要按来流方向写 drag 和 lift 的单位向量。
+- 可压缩（马赫数 > 0.3）：compressible: true，入口给 total_pressure + temperature（总温），出口给 pressure（表压，相对 101325 Pa）。
+- 马赫数超过 1、有激波：numerics: {solver: density}，写法见专题 methods 的“密度基”，算完和斜激波、正激波公式核对。
+- 多相流、自由液面、空化、燃烧、化学反应、颗粒：用 openfoam 工具，先读专题 openfoam 和 solvers。
+- 旋转机械：稳态用 rotating，区域半径取比叶轮大一点、和外壳之间留间隙；叶片面写进 walls。
+- 校核用的经验值：充分发展层流圆管 f = 64/Re；光滑管湍流 f ≈ 0.316 Re^-0.25（Re < 1e5）；圆柱 Cd：Re=100 约 1.35，1e3～1e5 约 1.0～1.2，St ≈ 0.2；球 Cd：Re=100 约 1.09，1e4 约 0.4；平板层流 Cf = 1.328/√Re，湍流 Cf ≈ 0.074 Re^-0.2；NACA0012 小攻角 Cl ≈ 0.11/度，Re=6e6、0° 时 Cd ≈ 0.008。

@@ -1,0 +1,15 @@
+title: NACA 2412 翼型，5° 攻角
+physics: flow
+bodies:
+  air: {material: air}
+boundaries:
+  inlet: {type: inlet, velocity: 30}
+  outlet: {type: outlet}
+  far: {type: symmetry}
+  wing: {type: wall}
+mesh:
+  quality: medium
+  layers: {y_plus: 40, faces: [wing]}
+monitor:
+  forces:
+    - {name: wing, faces: [wing], velocity: 30, length: 1, area: 1}

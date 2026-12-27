@@ -1,0 +1,5 @@
+dimension(2)
+D = param("D", 10, "圆柱直径", lo=1, hi=100)
+cyl = cq.Workplane("XY").circle(D / 2).extrude(1)
+fluid("air", around(cyl).cut(cyl))
+name("cylinder", on=cyl); name("inlet", "<X"); name("outlet", ">X"); name("far", rest=True)

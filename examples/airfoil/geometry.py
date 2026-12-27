@@ -1,0 +1,6 @@
+dimension(2)
+c = param("c", 1000, "弦长", lo=100, hi=3000)
+a = param("a", 5, "攻角（度）", lo=-10, hi=18)
+wing = cq.Workplane("XY").spline(naca("2412", chord=c, alpha=a)).close().extrude(1)
+fluid("air", around(wing).cut(wing))
+name("wing", on=wing); name("inlet", "<X"); name("outlet", ">X"); name("far", rest=True)

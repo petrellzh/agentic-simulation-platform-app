@@ -195,7 +195,7 @@ def make(case: Path, spec: dict, on_line=None, job=None) -> dict:
         res["structure"] = _solid(case, info, spec, plan, solids, say, job)
     res["cells"] = sum(b.get("cells", 0) for b in res["bodies"].values()) + (res.get("structure") or {}).get("elements", 0)
     if res["bodies"]:
-        res["quality"] = quality(case, spec, list(res["bodies"]), say, job)
+        res["quality"] = quality(case, info, spec, list(res["bodies"]), say, job)
         if info["dim"] == "3d" and has("cartesian"):
             for b in info["bodies"]:
                 q = res["quality"].get(b["name"])
@@ -308,7 +308,7 @@ def _second_try(case, info, spec, plan, b, res, say, job):
     shutil.copytree(mine, keep)
     try:
         new = _three(case, info, spec, plan, b, "cartesian", say, job)
-        q = quality(case, spec, [n], say, job)[n]
+        q = quality(case, info, spec, [n], say, job)[n]
     except SimError as e:
         say(f"{n}：cfMesh 也没有划成（{str(e).splitlines()[0][:160]}）")
         q = {"usable": False}
@@ -317,7 +317,7 @@ def _second_try(case, info, spec, plan, b, res, say, job):
     else:
         config.remove(mine)
         shutil.copytree(keep, mine)
-        res["quality"][n] = quality(case, spec, [n], say, job)[n]
+        res["quality"][n] = quality(case, info, spec, [n], say, job)[n]
     config.remove(keep)
 
 
@@ -673,7 +673,7 @@ def _solid_stl(case, info, plan, solids, say, job):
 def read_check(t: str, code=0) -> dict:
     """读 checkMesh 的输出。"""
     import re
-    g = lambda p: (lambda m: float(m[1]) if m else None)(re.search(p, t))
+    g = lambda p: (lambda m: round(float(m[1]), 4) if m else None)(re.search(p, t))      # 1e-14 这种是舍入误差，写成 0
     q = {"cells": int(g(r"\n\s+cells:\s+(\d+)") or 0), "max_non_ortho": g(r"non-orthogonality Max:\s*([\d.eE+-]+)"), "avg_non_ortho": g(r"non-orthogonality Max:.*average:\s*([\d.eE+-]+)"), "max_skewness": g(r"[Mm]ax skewness = ([\d.eE+-]+)"), "max_aspect": g(r"[Mm]ax aspect ratio = ([\d.eE+-]+)"),
          "hex": int(g(r"hexahedra:\s+(\d+)") or 0), "tet": int(g(r"tetrahedra:\s+(\d+)") or 0), "prism": int(g(r"prisms:\s+(\d+)") or 0), "poly": int(g(r"polyhedra:\s+(\d+)") or 0), "ok": "Mesh OK." in t}
     bad = [x.strip(" *") for x in t.splitlines() if x.lstrip().startswith("***") or "FOAM FATAL" in x]
@@ -685,7 +685,30 @@ def read_check(t: str, code=0) -> dict:
     return q
 
 
-def quality(case, spec, bodies, say, job):
+def compare(case, info, spec, name, q, t):
+    """三维网格和几何对一遍：总体积，每个边界的面积。粗网格会丢掉薄片，或者把一片面算给旁边的边界，checkMesh 查不出来。写进 q。"""
+    import re
+
+    from . import fluent, view
+    p, s = case / "计算" / "constant" / region_dir(spec, name) / "polyMesh", info["scale"]
+    if info["dim"] != "3d" or not p.is_dir() or not q["cells"]:
+        return
+    have, want = fluent.areas(view.load(p)), {}
+    for i, x in patches_of(info, spec, name).items():
+        want[x] = want.get(x, 0) + info["faces"][i]["area"] * s * s
+    far = {x: have.get(x, 0) / a - 1 for x, a in want.items() if a > 0}
+    v, b = re.search(r"Total volume = ([\d.eE+-]*\d)", t), next(b for b in info["bodies"] if b["name"] == name)
+    vol = float(v[1]) / (b["volume"] * s**3) - 1 if v and b.get("volume") else 0.0
+    cad = (case / "几何" / "model.brep").exists()                      # STL 的细碎起伏本来就会被抹平，只在差得多时提醒
+    say_ = lambda x: f"比几何{'大' if x > 0 else '小'} {abs(x):.0%}"
+    bad = ([f"体积{say_(vol)}"] if abs(vol) > (0.03 if cad else 0.1) else []) + [f"边界 {x} 的面积{say_(e)}" for x, e in sorted(far.items(), key=lambda k: -abs(k[1])) if abs(e) > (0.05 if cad else 0.2)][:4]
+    if bad:
+        q["amiss"] = "、".join(bad) + "，网格太粗，有的地方没有划准；把网格划细一点，或者换一种方法"
+        q["ok"], q["problems"] = False, [q["amiss"], *(q.get("problems") or [])]
+        q["usable"] = q["usable"] and not (cad and (abs(vol) > 0.1 or max(map(abs, far.values()), default=0) > 0.25))
+
+
+def quality(case, info, spec, bodies, say, job):
     out = {}
     fc = case / "计算"
     ensure_control(fc)
@@ -696,7 +719,9 @@ def quality(case, spec, bodies, say, job):
                 snappy.stub(fc, f"system/{reg}/{f}")
         log = case / "网格" / f"checkMesh.{b}.log"
         code, _ = runtime.run(["checkMesh", *(["-region", reg] if reg else []), "-constant"], fc, log, job=job, check=False)
-        out[b] = read_check(log.read_text(encoding="utf-8", errors="replace"), code)
+        t = log.read_text(encoding="utf-8", errors="replace")
+        out[b] = read_check(t, code)
+        compare(case, info, spec, b, out[b], t)
     return out
 
 

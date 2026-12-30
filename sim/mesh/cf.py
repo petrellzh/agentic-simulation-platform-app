@@ -14,6 +14,7 @@ from .. import config
 from ..config import SimError, cores, max_cells, memory
 from ..foam import runtime
 from ..foam.files import read_mesh, write_dict
+from . import fluent
 from .snappy import _direction, feature_edges, level, stub, surface
 
 APP = {"cartesian": "cartesianMesh", "tet": "tetMesh", "poly": "pMesh"}
@@ -108,8 +109,25 @@ def mesh(case, info, spec, body, how, h, plan, refine, layers, region, say, job)
             seen["faces"], seen["cells"] = int(m[1]), seen["cells"] + int(m[1]) * (max(g["n"] for g in layers["groups"]) if layers and layers["groups"] else 0)      # 边界层还没长，先算进去
         if seen["cells"] > 1.5 * max_cells():
             raise SimError(f"{name} 的网格会有 {seen['cells'] / 1e4:.0f} 万个单元，已经停下，这台电脑（内存 {memory():.0f} GB）算不动这么大的网格。把 mesh.quality 调低，或者加大 mesh.size，减少局部加密")
-    runtime.run([app], work, on_line=line, job=job, threads=np_)
-    M = read_mesh(work / "constant" / "polyMesh")
+    whole = {}
+    for i, p in patch.items():
+        whole[p] = whole.get(p, 0) + ids[i]["area"]
+    for left in (2, 1, 0):
+        runtime.run([app], work, on_line=line, job=job, threads=np_)
+        M = read_mesh(work / "constant" / "polyMesh")
+        have = fluent.areas(M)                                        # 薄片里放不下一格时，cfMesh 会不声不响地丢掉它
+        lack = [p for p, a in whole.items() if have.get(p, 0) < 0.85 * a] if (case / "几何" / "model.brep").exists() else []
+        if not lack or not left:
+            break
+        say(f"{name}：{'、'.join(lack[:4])} 有一部分太薄，没有划出来，加密一级再划")
+        config.remove(work / "constant" / "polyMesh")
+        for p in lack:
+            want[p] /= 2
+            local[p] = {**local.get(p, {}), "cellSize": want[p]}
+        write_dict(work, "system/meshDict", {**d, "localRefinement": local})
+        last["s"] = ""
+        seen.clear()
+        seen["cells"] = 0
     nc = P_.adopt(case, info, spec, name, M, region)
     config.remove(work / "constant" / "polyMesh")
     return {"cells": nc, "mesher": how, "size": h, "finest": float(min([h, *want.values()])), "layers": layers}

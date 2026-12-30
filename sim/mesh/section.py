@@ -51,10 +51,10 @@ class Curve:
 
 
 class Loop:
-    """首尾相接的一圈曲线，逆时针。s 是从第一段起点量起的弧长。"""
+    """首尾相接的一圈曲线，逆时针。s 是从第一段起点量起的弧长。must 是边界在这里分开的点（两侧的名字也许看不出来）。"""
 
-    def __init__(self, curves):
-        self.c = curves
+    def __init__(self, curves, must=()):
+        self.c, self.must = curves, [np.asarray(p, float) for p in must]
         p = np.concatenate([c.at(np.linspace(0, c.L, 65)[:-1]) for c in curves])
         q = np.roll(p, -1, 0)
         if (p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0]).sum() < 0:
@@ -93,8 +93,28 @@ class Loop:
             u, v = b.at([b.L * (1 - e), b.L]), c.at([0, c.L * e])
             u, v = u[1] - u[0], v[1] - v[0]
             turn = math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u @ v))
-            out.append((float(self.s0[i]), 180 - turn, b.name != c.name))
+            p = c.at([0.0])[0]
+            out.append((float(self.s0[i]), 180 - turn, b.name != c.name or any(np.linalg.norm(p - q) < 1e-6 * self.D for q in self.must)))
         return out
+
+    def cut(self, pts):
+        """在这些点上断开，并记成边界分开的地方。不在这一圈上的点不管。"""
+        S = []
+        for p in pts:
+            s, e = self.find(p), 1e-4 * self.L
+            if s not in self.s0:
+                for _ in range(4):                                    # find 给的是近似位置，沿切线方向再修几次
+                    u = self.at([s - e, s, s + e])
+                    s = (s + 2 * e * float((p - u[1]) @ (u[2] - u[0])) / max(float((u[2] - u[0]) @ (u[2] - u[0])), 1e-300)) % self.L
+            if np.linalg.norm(self.at(s)[0] - p) < 1e-5 * self.D:
+                S.append(s)
+        if not S:
+            return self
+        out, e = [], 1e-6 * self.L
+        for a, c in zip(self.s0, self.c):
+            t = [0.0, *uniq([s - a for s in S if e < s - a < c.L - e], e), c.L]
+            out += [Curve(lambda q, f=c.at, u=u: f(u + np.asarray(q, float)), v - u, c.key, c.name) for u, v in zip(t, t[1:])] if len(t) > 2 else [c]
+        return Loop(out, [*self.must, *self.at(S)])
 
     def find(self, p):
         """离 p 最近的弧长位置。"""

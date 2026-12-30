@@ -35,14 +35,27 @@ def net(case, info, spec, b, plan, layers, refine=(), limit=None):
     N = spacing.Net(d, _thick(info))
     cap = (sizing.QT if spec["physics"] == "heat" and b["kind"] == "solid" else sizing.Q)[q]["budget2" if two else "budget"]
     fixed = m.get("size") or (m.get("bodies") or {}).get(n, {}).get("size")
-    k = N.size(h, sizes, first, float((layers or {}).get("ratio", 1.2)), [(within(z), z["size"]) for z in zones(spec, plan, refine, two)], float(m.get("growth", 1.2)), limit or (max_cells() if fixed else min(2.5 * cap, max_cells())))
+    hold = isinstance(m.get("layers"), dict) and bool({"first", "y_plus", "n", "thickness"} & set(m["layers"]))
+    k, t = N.size(h, sizes, first, float((layers or {}).get("ratio", 1.2)), [(within(z), z["size"]) for z in zones(spec, plan, refine, two)], float(m.get("growth", 1.2)), limit or (max_cells() if fixed else min(2.5 * cap, max_cells())), hold=hold)
     if N.cells() > 1.05 * max_cells():
-        raise SimError(f"{n} 的结构化网格会有 {N.cells() / 1e4:.0f} 万个单元，这台电脑（内存 {config.memory():.0f} GB）算不动。把网格选粗一档，或者改选非结构化网格")
+        raise SimError(f"{n} 的结构化网格会有 {N.cells() / 1e4:.0f} 万个单元，这台电脑（内存 {config.memory():.0f} GB）算不动。把网格选粗一档，" + ("不指定边界层的第一层厚度，" if hold else "") + "或者改选非结构化网格")
     low = N.quality()
     if low <= 0.02:
         raise SimError(f"{n} 分出来的块在加密以后有翻转的单元，这个形状请改选非结构化网格")
-    N.info = {"blocks": len(N.H), "cells": N.cells(), "form": d["form"], "coarsened": k if k > 1.05 else None, "worst": low, "finest": float(min(min(sizes.values(), default=h) * k, h * k)), "size": h * k}
+    N.info = {"blocks": len(N.H), "cells": N.cells(), "form": d["form"], "coarsened": k if k > 1.05 else None, "worst": low, "finest": float(min(min(sizes.values(), default=h) * k, h * k)), "size": h * k, "layers": thicker(layers, t),
+              "note": f"单元太多，尺寸放粗了 {k:.2g} 倍" + (f"，贴壁第一层加厚了 {t:.2g} 倍" if t > 1.05 else "") if k > 1.2 else ""}
     return N
+
+
+def thicker(layers, t):
+    """第一层加厚 t 倍以后的边界层：总厚度差不多，层数变少。"""
+    if not layers or t <= 1.05:
+        return layers
+    r, out = layers["ratio"], []
+    for g in layers["groups"]:
+        n = max(1, round(g["n"] - math.log(t) / math.log(r)))
+        out.append({**g, "first": g["first"] * t, "n": n, "thickness": g["first"] * t * ((r**n - 1) / (r - 1) if r > 1.0001 else n)})
+    return {**layers, "groups": out}
 
 
 def _thick(info):
@@ -116,11 +129,11 @@ def mesh(case, info, spec, body, h, plan, refine, layers, region, say, job):
     N = net(case, info, spec, body, plan, layers, refine)
     M = block_mesh(case, n, N, P_.patches_of(info, spec, n), say, job)
     nc = P_.adopt(case, info, spec, n, M, region)
-    return {"cells": nc, "mesher": "blocks", **result(N, layers)}
+    return {"cells": nc, "mesher": "blocks", **result(N)}
 
 
-def result(N, layers) -> dict:
-    return {"size": N.info["size"], "finest": N.info["finest"], "layers": layers, "blocks": N.info["blocks"]}
+def result(N) -> dict:
+    return {k: N.info[k] for k in ("size", "finest", "layers", "blocks", "note") if N.info[k] or k == "layers"}
 
 
 def planar(case, info, spec, plan, regions, how, say, job) -> dict:
@@ -149,7 +162,7 @@ def planar(case, info, spec, plan, regions, how, say, job) -> dict:
                 q, other = P_.interface_patch(info, spec, n, x)
                 types[q], extra[q] = ("mappedWall", P_.mapped(info, n, other)) if spec["physics"] == "heat" else ("wall", {})
         nc = topology.write_region(case / "计算" / "constant" / P_.region_dir(spec, n) / "polyMesh", P, B, faces, tags, nm, types, extra)
-        out[n] = {"cells": nc, "mesher": how, **({"kind": "structured"} if how == "icem" else {}), **result(N, lay)}
+        out[n] = {"cells": nc, "mesher": how, **({"kind": "structured"} if how == "icem" else {}), **result(N)}
     return out
 
 

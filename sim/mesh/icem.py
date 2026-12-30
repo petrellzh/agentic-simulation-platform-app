@@ -36,7 +36,7 @@ def mesh(case, info, spec, body, h, plan, refine, layers, region, say, job):
     if kind == "structured":
         N = structured.net(case, info, spec, body, plan, layers, refine)
         M = hexa(case, info, spec, name, N, P_.patches_of(info, spec, name), say, job)
-        more = structured.result(N, layers)
+        more = structured.result(N)
     else:
         M, more = tetra(case, info, spec, body, h, plan, refine, layers, say, job)
     return {"cells": P_.adopt(case, info, spec, name, M, region), "mesher": "icem", "kind": kind, **more}
@@ -72,14 +72,18 @@ def hexa(case, info, spec, name, N, names, say, job) -> dict:
         "set sim_faces {", *(z(q) for q in faces.values()), "}",
         "set sim_labels {", *(f"{part[names[t]]} {z(q)}" for *q, t in N.F), "}",
         "sim_step geometry", "sim_step blocks", "sim_step edges", "sim_step hexa"])
-    return finish(case, info, name, names, work, text, part, k, say, job, volume(N) * k**3)
+    area = {}
+    for *q, t in N.F:
+        area[names[t]] = area.get(names[t], 0) + blocks.face(N, *q)
+    return finish(case, info, name, names, work, text, part, k, say, job, volume(N) * k**3, area)
 
 
 def tetra(case, info, spec, body, h, plan, refine, layers, say, job):
     """非结构化网格：四面体加棱柱层。"""
     from . import plan as P_
     name, names, m = body["name"], P_.patches_of(info, spec, body["name"]), spec.get("mesh") or {}
-    if not (m.get("size") or (m.get("bodies") or {}).get(name, {}).get("size")):      # 同样的尺寸，四面体的单元数是六面体的好几倍
+    said = m.get("size") or (m.get("bodies") or {}).get(name, {}).get("size")
+    if not said:                                                      # 同样的尺寸，四面体的单元数是六面体的好几倍
         h, plan = h * 1.6, {**plan, "faces": {i: w * (1.6 if w > 0.9 * h else 1.25) for i, w in plan["faces"].items()}}      # 要画得准的小曲面少放粗一点
     P, T, F = surface(case, info, name)
     k = unit(float(np.ptp(P, axis=0).max()))
@@ -90,22 +94,50 @@ def tetra(case, info, spec, body, h, plan, refine, layers, say, job):
     tag = np.array([list(part).index(names[i]) for i in F])
     E = feature_edges(P, T, tag)
     lines, corners = chains(P, E)
-    fit = lambda w: 2.0 ** -level(h, w)                               # 八叉树只会一半一半地细分：最大尺寸当作 1，其余写成它的二分之几，ICEM 就不会自己往细里取整
-    fine = h * min(fit(w) for w in [h, *want.values()])
     areas = [*structured.zones(spec, plan, refine, False, ((0.35, 0.35, 1.6, 4.0), (0.9, 0.8, 4.5, 8.0))), *near]
+    grow = prism(info, names, part, layers, k)
+    cap = min(4 * sizing.Q[m.get("quality", "medium")]["budget"], 0.8 * max_cells())
+    h, want, n, rough = octree(P, T, F, h, want, areas, k, grow[0] if grow else 0, None if said else cap)
+    areas = [{**z, "size": z["size"] * rough} for z in areas]
+    if n > 3 * max_cells():
+        _big(name, n)
+    fit = lambda w: 2.0 ** -level(h, w)                               # 最大尺寸当作 1，其余写成它的二分之几，ICEM 就不会自己往细里取整
+    fine = h * min(fit(w) for w in [h, *want.values()])
     tin(work / "geo.tin", part.values(), 1, ref=h * k, points={f"P{i}": P[i] for i in corners},
         curves={f"C{i}": (P[q], f"P{q[0]}", f"P{q[-1]}") for i, q in enumerate(lines)},
         surfaces={f"S{i}": (part[names[i]], P, T[F == i], fit(want[i])) for i in names},
         zones=[(hull(z, k), fit(z["size"])) for z in areas if level(h, z["size"])],
         inside={part[None]: [np.array(p) * k for p in body["inside"]]})
-    grow = prism(info, names, part, layers, k)
-    say(f"{name}：ICEM CFD 四面体，尺寸 {h:.4g}，局部最细 {fine:.3g}" + (f"，棱柱层 {grow[0]} 层" if grow else ""))
+    say(f"{name}：ICEM CFD 四面体，尺寸 {h:.4g}，局部最细 {fine:.3g}" + (f"，棱柱层 {grow[0]} 层" if grow else "") + (f"。估计单元太多，尺寸已经放粗 {rough:.2g} 倍" if rough > 1.2 else ""))
     text = TETRA.format(tol=num(1e-3 * fine * k), ref=num(h * k)) + (PRISM.format(n=grow[0], h=num(grow[1][0][1]), r=num(grow[1][0][2]), fams=" ".join(f"{{{f} height {num(a)} ratio {num(r)}}}" for f, a, r in grow[1])) if grow else "")
-    M = finish(case, info, name, names, work, text, part, k, say, job, closed(P, T))
-    more = {"size": h, "finest": fine, "layers": layers}
+    area = {}
+    for i, n in names.items():
+        area[n] = area.get(n, 0) + info["faces"][i]["area"]
+    M = finish(case, info, name, names, work, text, part, k, say, job, closed(P, T), area)
+    more = {"size": h, "finest": fine, "layers": layers, **({"note": f"单元太多，尺寸放粗了 {rough:.2g} 倍"} if rough > 1.2 else {})}
     if grow and not wedges(M):
         more["note"] = "ICEM CFD 没有在壁面上长出棱柱层，现在贴着壁面的是四面体，壁面摩擦和换热会不准"
     return M, more
+
+
+def octree(P, T, F, h, want, areas, k, layers, cap):
+    """八叉树的尺寸只能一半一半地细分。调整最大尺寸，让三角形最多的那个面正好得到要的尺寸；估计的单元数超过 cap 就整体放粗。
+    返回 (最大尺寸, {面: 尺寸}, 估计的单元数, 放粗了多少倍)。P 已经乘过 k，其余都是几何单位。"""
+    a, b, c = (P[T[:, i]] / k for i in range(3))
+    A = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+    area = {i: float(A[F == i].sum()) for i in want}
+    lo, hi, vol, rough = P.min(0) / k, P.max(0) / k, closed(P, T) / k**3, 1.0
+    room = [(float(np.prod(np.clip(np.minimum(q.max(0), hi) - np.maximum(q.min(0), lo), 0, None))), z["size"]) for z in areas for q in [np.array(hull(z, k)) / k]]
+    while True:
+        w = {i: v * rough for i, v in want.items()}
+        most = max(w, key=lambda i: area[i] / w[i] ** 2)
+        H = w[most] * 2.0 ** round(math.log2(max(h * rough / w[most], 1)))
+        size = lambda x: H * 2.0 ** -level(H, x)
+        # 贴着表面的每个三角形上有几层棱柱，再往外大约 8 个四面体；一个四面体的体积约 0.1 个边长的立方
+        n = sum(area[i] / (0.43 * size(w[i]) ** 2) for i in w) * (layers + 8) + sum(v / (0.1 * size(s * rough) ** 3) for v, s in room if s * rough < H) + vol / (0.1 * H**3)
+        if cap is None or n <= cap or rough > 5:
+            return H, w, n, rough
+        rough *= 1.08
 
 
 # ---------------------------------------------------------------- 写给 ICEM 的几何文件
@@ -425,8 +457,8 @@ exit
 
 
 # ---------------------------------------------------------------- 运行 ICEM，把网格读回来
-def finish(case, info, name, names, work, text, part, k, say, job, whole) -> dict:
-    """运行脚本，读回网格（几何单位）。names: {面编号: 边界名}，whole: 应有的体积。"""
+def finish(case, info, name, names, work, text, part, k, say, job, whole, area) -> dict:
+    """运行脚本，读回网格（几何单位）。names: {面编号: 边界名}，whole: 应有的体积，area: {边界名: 应有的面积}。"""
     p = find.get("icem")
     if not p["usable"]:
         raise SimError(f"ICEM CFD：{p['why']}。可以在“设置”里指定它的位置，或者改用平台自带的开源工具")
@@ -463,6 +495,10 @@ def finish(case, info, name, names, work, text, part, k, say, job, whole) -> dic
     if (v <= 0).any():
         say(f"{name}：有 {(v <= 0).sum()} 个单元体积不是正的")
     M["points"] = M["points"] / k
+    have = fluent.areas(M)
+    wrong = {n: have.get(n, 0) / a - 1 for n, a in area.items() if abs(have.get(n, 0) / a - 1) > 0.25}
+    if wrong:                                                         # 边界认错了一片，热流和受力都会跟着错
+        raise SimError(f"ICEM CFD 划出来的 {name}，" + "、".join(f"边界 {n} 的面积比几何{'大' if x > 0 else '小'} {abs(x) * 100:.0f}%" for n, x in wrong.items()) + "：这些面相对网格太小，没有划准。请把网格加密，或者换一种网格类型")
     for f in ("hex.uns", "tetra.uns", "tetra2.uns", "prism.uns", "work.tin", "prism.tin"):      # 中间文件不留，最后的 body.uns 和 body.msh 留着
         (work / f).unlink(missing_ok=True)
     return M

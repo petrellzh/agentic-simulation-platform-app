@@ -143,6 +143,10 @@ class Case:
         self._mark(sure={**(self.state.get("sure") or {}), **{k: self._content(k) for k in steps}})
         self.showed(*steps)
 
+    def _afresh(self, *steps) -> dict:
+        """重新做过的步骤，哪怕设置一点没改，也要再请用户看一次。"""
+        return {k: v for k, v in (self.state.get("sure") or {}).items() if k not in steps}
+
     def showed(self, *steps):
         """记下用户看到的几何和设置是什么样，下次再问时好写明改了哪些。"""
         new = {}
@@ -232,7 +236,7 @@ class Case:
         except SimError as e:
             self._mark(mesh=key, mesh_error=str(e))
             raise
-        self._mark(mesh=key, mesh_error=None, mesh_seconds=round(time.time() - t, 1), solve=None, solve_error=None)
+        self._mark(mesh=key, mesh_error=None, mesh_seconds=round(time.time() - t, 1), solve=None, solve_error=None, sure=self._afresh("mesh", "solve", "result"))
         return r
 
     def _clear_results(self, mesh=False):
@@ -259,7 +263,7 @@ class Case:
             if s["physics"] == "openfoam":
                 with slot(say, job):
                     r = free.solve(self.dir, s, emit, say, job)
-                self._mark(solve=key, solve_error=None)
+                self._mark(solve=key, solve_error=None, sure=self._afresh("result"))
                 return r
             if s["physics"] == "structure":
                 from .ccx import solve as X
@@ -282,7 +286,7 @@ class Case:
             for d in ("流场", "固体"):
                 if (out / d).is_dir() and not any((out / d).iterdir()):
                     (out / d).rmdir()
-        self._mark(solve=key, solve_error=None)
+        self._mark(solve=key, solve_error=None, sure=self._afresh("result"))
         return r
 
     def run(self, emit=None, say=None, job=None) -> dict:

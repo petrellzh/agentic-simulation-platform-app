@@ -20,9 +20,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .section import Curve, Flat, Loop, No, split, trace, uniq
+from .section import Curve, Flat, Loop, No, patch, split, trace, uniq
 
-VERSION = 1
+VERSION = 2
 GOOD = 0.12                                                           # 最差的角：低于它就算切坏了
 
 
@@ -263,8 +263,29 @@ def finish(B, S, form, skin, straight=False) -> dict:
     k, far = nearest(mid, *skin)
     if far.max() > 0.02 * S.D:
         raise No("有的块表面没有落在几何表面上")
+    # 每个边界的面积都要对得上：对不上说明有的块表面跨在两个边界上，那一片会被整个算给其中一个
+    have, want = {}, {}
+    for f, i in zip(out, k):
+        have[S.called[i]] = have.get(S.called[i], 0) + face(B, *f)
+    for t in S.faces:
+        want[S.name[t]] = want.get(S.name[t], 0) + S.M.occ.getMass(2, t)
+    off(have, want)
     return {"ok": True, "why": "", "form": form, "straight": straight, "blocks": len(B.H), "worst": round(q, 3), "V": np.round(np.array(B.V), 12).tolist(), "H": [list(map(int, h)) for h in B.H],
             "E": [[int(a), int(b), np.asarray(p).tolist()] for (a, b), p in B.E.items()], "F": [[*map(int, f), int(i)] for f, i in zip(out, k)]}
+
+
+def face(B, a, b, c, d) -> float:
+    """块的一个表面有多大。"""
+    X = patch(*(along(B.V, B.E, i, j, np.linspace(0, 1, 9)) for i, j in ((a, b), (b, c), (d, c), (a, d))))
+    p, q = X[1:, 1:] - X[:-1, :-1], X[1:, :-1] - X[:-1, 1:]
+    return float(np.linalg.norm(np.cross(p, q), axis=-1).sum() / 2)
+
+
+def off(have, want, most=0.03):
+    """每个边界的面积（二维是长度）和几何差多少，差多了就不能用。"""
+    for n, w in want.items():
+        if abs(have.get(n, 0) / max(w, 1e-300) - 1) > most:
+            raise No(f"边界 {n} 的边线落在块的中间，自动分块对不齐")
 
 
 def nearest(X, P, T, F):
@@ -326,6 +347,9 @@ def layered(S, a, skin):
             elif len(q.c) > len(loops[old].c):
                 loops[old] = q
     has = lambda p, h: S.has(p[0] * R[0] + p[1] * R[1] + h * a)
+    # 侧面也许只在某一段高度上换了边界（底板的底面中间一块贴着芯片）：轮廓在这里也要断开，块才不会跨在两个边界上
+    change = [S.curve(c).p[0] @ E.T for c, f in S.up.items() if len({S.name[t] for t in f}) > 1 and np.ptp(S.curve(c).p @ a) > tol]
+    loops = [l.cut(change) for l in loops] if change else loops
     loops.sort(key=lambda l: -l.area)
     outer, holes, inner = loops[0], [], []
     for l in loops[1:]:
@@ -593,9 +617,10 @@ def piped(S, A, skin):
 
 
 # ---------------------------------------------------------------- 入口
-def solid(g, vol, name, skin) -> dict:
-    """给一个实体找最好的分法。"""
+def solid(g, vol, name, called, skin) -> dict:
+    """给一个实体找最好的分法。name: {gmsh 的面: 边界名}，called: {平台的面编号: 边界名}。"""
     S = Solid(g, vol, name)
+    S.called = called
     best, why = None, []
     axes = []
     for t in S.faces:
@@ -646,6 +671,14 @@ def flat(g, face, info, fmap) -> dict:
             if _to(np.array([[*p, 0.0]]), S._c[c].p)[0] > 0.02 * S.D:
                 raise No("有的块边没有落在几何边界上")
             tag.append([*map(int, k), int(fmap[c])])
+    have, want = {}, {}
+    for a, b, i in tag:
+        x = info["edges"][i]["name"]
+        have[x] = have.get(x, 0) + float(np.linalg.norm(np.diff(F.line(a, b, 33), axis=0), axis=1).sum())
+    for c in {c for l in ls for c in l}:
+        x = info["edges"][fmap[c]]["name"]
+        want[x] = want.get(x, 0) + S.curve(c).L
+    off(have, want)
     return {"ok": True, "why": "", "form": text, "straight": False, "blocks": len(F.Q), "worst": round(F.worst()[0], 3), "V": [list(map(float, v)) for v in F.V], "Q": [list(map(int, q)) for q in F.Q],
             "E": [[int(a), int(b), np.asarray(p).tolist()] for (a, b), p in F.E.items()], "L": tag}
 
@@ -681,7 +714,7 @@ def main(job) -> dict:
             else:
                 ids = [f["id"] for f in info["faces"] if n in f["bodies"]]
                 k = np.isin(d["face"], ids)
-                out[n] = solid(g, mine[0], {t: info["faces"][i]["name"] for t, i in fmap.items()}, (d["points"], d["tris"][k], d["face"][k]))
+                out[n] = solid(g, mine[0], {t: info["faces"][i]["name"] for t, i in fmap.items()}, {f["id"]: f["name"] for f in info["faces"]}, (d["points"], d["tris"][k], d["face"][k]))
         except No as e:
             out[n] = {"ok": False, "why": str(e)}
         except Exception as e:                                        # 分不了块不影响别的方法，只说明原因

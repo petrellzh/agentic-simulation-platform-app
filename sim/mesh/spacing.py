@@ -3,6 +3,7 @@
 平行的边必须分得一样多，所以先把它们归成一组，取各自需要的段数里最大的。
 一条边上的分布都是三段：从一头按比率变大、中间均匀、到另一头按比率变小。
 从壁面出去的边，壁面那头用边界层的第一层厚度；同一组里不贴壁面的边，离壁面越远放得越松。
+放松得太快，相邻两条边上的分点就对不齐，两边一错开，中间的格子就斜了。所以按允许斜多少来定放松的快慢。
 """
 from __future__ import annotations
 
@@ -66,9 +67,10 @@ class Net:
         return along(self.V, self.E, a, b, t)
 
     # ------------------------------------------------------------ 定段数和分布
-    def size(self, h, faces, first=None, ratio=1.2, zones=(), growth=1.2, cap=1e6, most=None):
+    def size(self, h, faces, first=None, ratio=1.2, zones=(), growth=1.2, cap=1e6, most=None, tilt=0.3, hold=True):
         """h 整体尺寸；faces {面编号: 尺寸}；first {面编号: 第一层厚度}；zones [(判断点在不在里面的函数, 尺寸)]。
-        单元数超过 cap 就把尺寸整体放大（第一层厚度不动）。返回放大了多少倍。"""
+        单元数超过 cap 就把尺寸整体放大，第一层也跟着加厚；hold 是第一层不许动。返回 (尺寸放大的倍数, 第一层加厚的倍数)。
+        tilt: 平行的边疏密不同时，格子最多斜多少（正切值），0 是同一组的边两头都一样密。"""
         first, ne = first or {}, len(self.edges)
         g = max(growth - 1, 0.05)
         t = np.linspace(0, 1, 33)
@@ -102,49 +104,54 @@ class Net:
             corner[m] = np.minimum(corner[m], w)
         A, B = np.array(self.edges).T
         dist = np.linalg.norm(self.V[:, None] - self.V[None], axis=2) if len(self.V) < 4000 else None
-        # 同一组里不贴壁面的边：跟着贴壁面的边，离得越远越松
-        soft = wall.copy()
-        lo = np.where(self.flip[:, None], wall[:, ::-1], wall)        # 换成按组的方向
-        V0, V1 = np.where(self.flip, B, A), np.where(self.flip, A, B)
+        # 同一组的边，每一头要多密互相牵制：头上小一成，整条边上的分点就会错开约半格，所以离得近的边差不能大
+        turn = lambda q: np.where(self.flip[:, None], q[:, ::-1], q)  # 换成按组的方向，再换一次就换回来
+        bound = turn(np.isfinite(wall))
+        rate, pairs, tight = np.full((ne, 2), 1 + g), [], np.minimum(own, h)
         for k in range(self.m):
             i = np.flatnonzero(self.group == k)
-            for side, v in ((0, V0), (1, V1)):
-                src = i[np.isfinite(lo[i, side])]
-                if len(src) and len(src) < len(i):
-                    d = np.linalg.norm(self.V[v[i]][:, None] - self.V[v[src]][None], axis=2)
-                    w = (lo[src, side] + 0.15 * d).min(1)
-                    j = np.where(self.flip[i], 1 - side, side)
-                    soft[i, j] = np.minimum(soft[i, j], w)
-        lnr, lng = math.log(ratio) / (ratio - 1), math.log1p(g) / g
+            u = np.maximum(tight[i][:, None], tight[i][None])
+            for side, v in ((0, np.where(self.flip, B, A)[i]), (1, np.where(self.flip, A, B)[i])):
+                if bound[i, side].any():
+                    rate[i, side] = ratio
+                if len(i) > 1:
+                    pairs.append((i, side, tilt * math.log(rate[i[0], side]) * np.linalg.norm(self.V[v][:, None] - self.V[v][None], axis=2) / u))
+        rate = turn(rate)
+        grow = np.log(rate)
+        lng, lnr = math.log1p(g), grow / (rate - 1)
         one = np.array([e in self.one for e in self.edges])
+        # 只放大尺寸的话，窄缝里的格数全由第一层决定，减不下来，别处却只剩一两格
+        thick = lambda k: 1.0 if hold else max(1.0, (k / 1.25) ** 3)
 
         def count(k):
-            """尺寸放大 k 倍时每一组要分几段。"""
+            """尺寸放大 k 倍时每一组要分几段，每条边两头的格子多大。"""
             c = np.minimum(corner, h) * k
             c = (c + g * dist).min(1) if dist is not None else c
+            e = turn(np.minimum(wall * thick(k), np.stack([c[A], c[B]], 1)))
+            for i, side, d in pairs:
+                e[i, side] = (e[i, side] * np.exp(np.minimum(d / k, 50))).min(1)
+            e = turn(e)
             s = np.minimum(np.minimum(own, h)[:, None], near) * k
-            s = np.minimum(s, np.minimum(c[A][:, None] * lng + math.log1p(g) * X, c[B][:, None] * lng + math.log1p(g) * (L[:, None] - X)))
-            s = np.minimum(s, np.minimum(soft[:, :1] * lnr + math.log(ratio) * X, soft[:, 1:] * lnr + math.log(ratio) * (L[:, None] - X)))
+            s = np.minimum(s, np.minimum(c[A][:, None] * lng / g + lng * X, c[B][:, None] * lng / g + lng * (L[:, None] - X)))
+            s = np.minimum(s, np.minimum((e * lnr)[:, :1] + grow[:, :1] * X, (e * lnr)[:, 1:] + grow[:, 1:] * (L[:, None] - X)))
             f = 1 / s
             n = ((f[:, 1:] + f[:, :-1]) / 2 * np.diff(X, axis=1)).sum(1)
             n = np.where(one, 1, n)
             N = np.zeros(self.m)
             np.maximum.at(N, self.group, n)
-            return np.maximum(np.ceil(N - 0.15), 1).astype(int), c
+            return np.maximum(np.ceil(N - 0.15), 1).astype(int), e
         k = 1.0
         while True:
-            N, c = count(k)
+            N, ends = count(k)
             if most:
                 N = np.minimum(N, most)
             self.N = N[self.group]
-            if self.cells() <= cap or k > 60:
+            if self.cells() <= cap or k > 5:
                 break
             k *= 1.08
-        ends = np.minimum(soft, np.stack([c[A], c[B]], 1))
-        rate = np.where(soft <= np.stack([c[A], c[B]], 1), ratio, 1 + g)
         self.L, self.ends, self.rate = L, ends, rate
         self.law = [law(int(n), float(l), *map(float, (e[0], r[0], e[1], r[1]))) for n, l, e, r in zip(self.N, L, ends, rate)]
-        return k
+        return k, thick(k)
 
     def cells(self) -> int:
         return int(sum(np.prod([float(self.N[self.at[min(h[a], h[b]), max(h[a], h[b])]]) for a, b in (r[0] for r in RIB)]) for h in self.H))

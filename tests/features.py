@@ -1,7 +1,7 @@
 """在装好的软件上检查：每种网格方法、修补破损的 STL、官方算例、语音识别、取线画曲线。每项都很小，全部跑完几分钟。
 
   python tests/features.py              全部
-  python tests/features.py 网格 语音    只做几类（网格、修补、算例、语音）
+  python tests/features.py 网格 语音    只做几类（网格、散热器、修补、算例、语音）
   python tests/features.py --part 0/2   分成 2 份，只跑第 0 份      --jobs 2  同时跑几个
 """
 from __future__ import annotations
@@ -29,6 +29,21 @@ name("inlet", "<X")
 name("outlet", ">X")
 name("wall", "rest")
 """
+# 芯片上面放散热器：薄的块挨着疏密不同的块，结构化网格最容易在这里翻转
+SINK = """unit("mm")
+chip = cq.Workplane("XY").box(20, 20, 2, centered=(True, True, False))
+sink = cq.Workplane("XY").box(60, 60, 5, centered=(True, True, False)).translate((0, 0, 2))
+for i in range(9):
+    sink = sink.union(cq.Workplane("XY").box(60, 1.5, 24, centered=(True, True, False)).translate((0, -29.25 + i * 7.3125, 7)))
+fluid("air", cq.Workplane("XY").box(220, 80, 52, centered=(True, True, False)).translate((50, 0, 0)))
+solid("sink", sink)
+solid("chip", chip)
+name("inlet", "<X", of="air")
+name("outlet", ">X", of="air")
+name("duct", rest=True)
+"""
+HEAT = {"physics": "heat", "bodies": {"air": {"material": "air"}, "sink": {"material": "aluminium"}, "chip": {"material": "silicon", "heat": 30}},
+        "boundaries": {"inlet": {"type": "inlet", "velocity": 4, "temperature": 300}, "outlet": "outlet", "duct": "wall"}}
 FLOW = {"physics": "flow", "bodies": {"water": {"material": {"rho": 1000, "mu": 0.001}}}, "turbulence": "laminar",
         "boundaries": {"inlet": {"type": "inlet", "velocity": 0.02, "profile": "developed"}, "outlet": "outlet"}, "run": {"iterations": 400}}
 # 网格方法: (压降和理论值最多差多少, 用这种方法时应该占多数的单元)
@@ -72,6 +87,24 @@ def mesh(how, d):
     most = max(("hex", "tet", "poly", "prism"), key=lambda k: q[k] or 0)
     ok = abs(dp - 1) <= lim and err <= .06 and (kind is None or most == kind)
     return ok, f"{m['cells']} 个单元，{most} 为主，压降 / 理论值 {dp:.4f}，速度分布最多差 {err:.1%}"
+
+
+def stack(how, d):
+    """芯片加散热器：中、粗两种疏密都要划得成，单元不翻转，每个边界的面积和几何一致；粗的再算几步，三个部件之间接得上。"""
+    from sim.config import read_json
+    from sim.post.data import Result
+    c, out, ok = Case(d), [], True
+    c.geometry(SINK)
+    for q, most in ("medium", 1.5e6), ("coarse", 6e5):
+        c.setup({**json.loads(json.dumps(HEAT)), "mesh": {"quality": q, "mesher": how, "kind": "structured"}, "run": {"iterations": 5}})
+        c.mesh()
+        m = read_json(d / "网格" / "info.json")
+        w = max(x["max_non_ortho"] or 0 for x in m["quality"].values())
+        ok &= m["cells"] <= most and w <= 50 and all(x["ok"] and not x["tet"] and not x["poly"] for x in m["quality"].values()) and m["quality"]["air"]["cells"] > 1e5
+        out.append(f"{m['cells']} 个单元，最大非正交角 {w:.0f}°")
+    c.solve()
+    T = Result(d).mean("T", part="chip")
+    return ok and 27 < T < 1500, "；".join(out) + f"；算 5 步，芯片 {T:.1f} ℃"
 
 
 def repair(_, d):
@@ -144,14 +177,14 @@ def speak(_, d):
 
 
 def todo():
-    return [*(("网格", k) for k in MESH), ("修补", "stl"), ("语音", "wav"), *(("算例", k) for k in CASES)]
+    return [*(("网格", k) for k in MESH), ("散热器", "blocks"), ("修补", "stl"), ("语音", "wav"), *(("算例", k) for k in CASES)]
 
 
 def one(key):
     kind, name = key
     d, t = Path(tempfile.mkdtemp(prefix="simfeatures-")), time.time()
     try:
-        ok, text = {"网格": mesh, "修补": repair, "算例": official, "语音": speak}[kind](name, d)
+        ok, text = {"网格": mesh, "散热器": stack, "修补": repair, "算例": official, "语音": speak}[kind](name, d)
         return key, bool(ok), text, time.time() - t
     except Exception as e:
         return key, False, f"{type(e).__name__}: {str(e)[:700]}", time.time() - t

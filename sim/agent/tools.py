@@ -73,7 +73,7 @@ TOOLS = [
         "summary": _s("给用户看的一两句话：做成了什么样，哪些是你假设的、要请用户留意。不要罗列界面上已经有的数字")}, ["step"]),
     _t("mesh", "按当前设置划网格，返回单元数、质量、边界层情况和一张图。几何或网格设置改了以后要重新划。开始前平台会弹出窗口，由用户决定用哪个工具划（平台自带的开源工具，或者用户电脑里装的 ICEM CFD）、划结构化还是非结构化网格。你可以用下面的参数推荐，推荐会显示在窗口里，最后以用户选的为准，不要自己去改 mesh.mesher 和 mesh.kind。", {
         "tool": _s("推荐的工具", enum=["snappy", "cartesian", "poly", "tet", "gmsh", "sweep", "blocks", "icem"]),
-        "kind": _s("推荐的网格类型", enum=["structured", "unstructured"]),
+        "kind": _s("推荐的网格类型。非结构化：snappy、cartesian 是六面体为主，icem 是四面体＋棱柱层", enum=["structured", "unstructured"]),
         "why": _s("推荐的理由，一句话，给用户看")}),
     _t("solve", "用当前设置求解，算完返回结果摘要（关键数字、表格、提醒）和一张图。网格没划或过期时会先划网格。计算可能要几分钟到几十分钟。"),
     _t("results", "读当前方案的结果摘要。瞬态可以指定时刻，模态可以指定第几阶。", {"time": {"type": "number", "description": "时刻（秒），取最接近的保存时刻；-1 是最后一帧。模态、屈曲写序号，0 是第 1 阶；谐响应写频率"}}),
@@ -501,7 +501,10 @@ def facts(ctx: Ctx, c: Case, step) -> list:
             out.append(["划法", "、".join(ways)])
         for n, q in (w.get("quality") or {}).items():
             out.append(["质量" if len(w["quality"]) == 1 else f"{n} 的质量", ("合格" if q.get("ok") else "偏差但能用" if q.get("usable", True) else "不合格") + f"，最大非正交角 {q['max_non_ortho'] or 0:.0f}°，最大偏斜 {q['max_skewness'] or 0:.2g}"])
+        out += [["要留心", f"{n}：{q['amiss']}"] for n, q in (w.get("quality") or {}).items() if q.get("amiss")]
         for b in (w.get("bodies") or {}).values():
+            if b.get("note"):
+                out.append(["要留心", b["note"]])
             for g in ((b.get("layers") or {}).get("groups") or [])[:3]:
                 out.append(["边界层", f"{'、'.join(g['faces'][:4])}：{g['n']} 层，第一层 {g['first']:.3g} {w.get('unit', '')}"])
         return out

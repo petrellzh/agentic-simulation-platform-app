@@ -193,6 +193,15 @@ def _names(tags, zones) -> dict:
     return best
 
 
+def areas(M) -> dict:
+    """每个边界的面积。"""
+    out = {}
+    for name, p in M["patches"].items():
+        o = M["off"][p["start"]:p["start"] + p["n"] + 1]
+        out[name] = float(np.linalg.norm(_area(M["points"], o - o[0], M["lab"][o[0]:o[-1]])[1], axis=1).sum()) if p["n"] else 0.0
+    return out
+
+
 def foam(M, patch) -> dict:
     """整理成 OpenFOAM 的次序：{points, off, lab, owner, neighbour, patches: {边界: {start, n}}, volume}。
 

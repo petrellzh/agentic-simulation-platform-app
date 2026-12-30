@@ -19,7 +19,8 @@ import numpy as np
 from ..config import SimError, cores, read_json, write_json
 from ..foam import files, runtime
 from .. import config, spec as S
-from . import cf, sizing, snappy, topology
+from . import cf, icem, sizing, snappy, structured, topology
+
 
 def plans(case, info, spec):
     """每个部件的尺寸方案。用户给了 size 就用用户的，局部尺寸仍然自动细化。"""
@@ -174,7 +175,8 @@ def make(case: Path, spec: dict, on_line=None, job=None) -> dict:
         foam_case.mkdir(exist_ok=True)
         regions = flowing + (solids if phys == "heat" else [])
         if info["dim"] != "3d":
-            res["bodies"].update(_planar(case, info, spec, plan, regions, say, job))
+            how = mesher(info, spec, regions[0]) if regions else "auto"
+            res["bodies"].update(structured.planar(case, info, spec, plan, regions, how, say, job) if how in ("blocks", "icem") else _planar(case, info, spec, plan, regions, say, job))
         else:
             for b in regions:
                 n, how, auto = b["name"], mesher(info, spec, b), wanted(spec, b) == "auto"
@@ -293,7 +295,8 @@ def _three(case, info, spec, plan, b, how, say, job):
             say(f"{n}：Gmsh 没有划成，改用 cfMesh 划四面体")
             return {**_three(case, info, spec, plan, b, "tet", say, job), "note": "Gmsh 没有划成，自动换成了 cfMesh 四面体"}
     a = (h, plan[n], refinements(info, spec, b, h), layer_spec(info, spec, b, plan[n]), region_dir(spec, n), say, job)
-    return cf.mesh(case, info, spec, b, how, *a) if how in cf.APP else snappy.mesh(case, info, spec, b, *a)
+    own = {"blocks": structured.mesh, "icem": icem.mesh}
+    return cf.mesh(case, info, spec, b, how, *a) if how in cf.APP else own.get(how, snappy.mesh)(case, info, spec, b, *a)
 
 
 def _second_try(case, info, spec, plan, b, res, say, job):
@@ -331,16 +334,21 @@ MESHERS = {
     "tet": ("四面体＋棱柱层", "cfMesh tetMesh", "带边界层；单元数最多，尖角、窄缝多时用", True),
     "sweep": ("扫掠六面体", "Gmsh", "等截面的直通道、板、翅片：截面划四边形和边界层，沿轴向拉伸，最省单元", False),
     "gmsh": ("四面体转多面体", "Gmsh＋polyDualMesh", "很窄的弯曲缝隙；没有边界层", False),
+    "blocks": ("分块六面体", "blockMesh", "结构化网格：自动把形状切成规整的块，块里排成整齐的六面体；形状要能一层层叠出来，或者沿一条路径延伸", False),
+    "icem": ("ICEM CFD 网格", "ICEM CFD", "用这台电脑上装好的 ICEM CFD 划，kind 选 structured 或 unstructured", True),
 }
 MADE = {"gmsh-2d": "Gmsh 平面网格", "gmsh-poly": "Gmsh 四面体转多面体", "gmsh-tet": "Gmsh 四面体"}
 
 
-def made(k):
-    """info.json 里的 mesher -> 给人看的方法名。"""
+def made(b):
+    """info.json 里一个部件的 mesher、kind -> 给人看的方法名。"""
+    k = b.get("mesher")
+    if k == "icem":
+        return "结构化六面体（ICEM CFD Hexa）" if b.get("kind") == "structured" else "四面体＋棱柱层（ICEM CFD Tetra、Prism）"
     return MADE.get(k) or (f"{MESHERS[k][0]}（{MESHERS[k][1]}）" if k in MESHERS else k)
 
 
-ALIAS = {"hex": "snappy", "snappyhexmesh": "snappy", "cfmesh": "cartesian", "cartesianmesh": "cartesian", "polyhedral": "poly", "polymesh": "poly", "pmesh": "poly", "cfpoly": "poly", "tetmesh": "tet", "cftet": "tet", "structured": "sweep", "extrude": "sweep", "tetrahedral": "tet"}
+ALIAS = {"hex": "snappy", "snappyhexmesh": "snappy", "cfmesh": "cartesian", "cartesianmesh": "cartesian", "polyhedral": "poly", "polymesh": "poly", "pmesh": "poly", "cfpoly": "poly", "tetmesh": "tet", "cftet": "tet", "structured": "blocks", "blockmesh": "blocks", "block": "blocks", "multiblock": "blocks", "hexa": "blocks", "icemcfd": "icem", "icem cfd": "icem", "extrude": "sweep", "tetrahedral": "tet"}
 
 
 def has(how):
@@ -365,6 +373,8 @@ def mesher(info, spec, b):
         raise SimError(f"mesh.mesher 没有 {want}。可以选：{'、'.join(f'{k}（{v[0]}）' for k, v in MESHERS.items())}")
     if stl and not MESHERS[want][3]:
         raise SimError(f"{b['name']} 是三角网格文件，不能用 {want}（{MESHERS[want][0]}），它需要 CAD 实体。可以用 snappy、cartesian、poly、tet")
+    if want == "blocks" and stl:
+        raise SimError(f"{b['name']} 是三角网格文件，分不了块，划不了结构化网格")
     if want in cf.APP and not has(want):
         return "snappy" if want == "cartesian" or stl else "gmsh"
     return want
@@ -461,6 +471,34 @@ def mapped(info, region, other, conformal=False):
     两块固体的四面体大小不匀，按面积平均时两边的热量会差 1% 到 2%，加密也不变小（平均值的乘积不等于乘积的平均值）。流体一侧的格子细得多，又有边界层，平均更准。"""
     solid = all(b["kind"] == "solid" for b in info["bodies"] if b["name"] in (region, other))
     return {"inGroups": "1(wall)", "sampleMode": "nearestPatchFace" if conformal or solid else "nearestPatchFaceAMI", "sampleRegion": other, "samplePatch": f"{other}_to_{region}"}
+
+
+def patches_of(info, spec, region) -> dict:
+    """这个部件的每个 CAD 面在网格里叫什么：{面编号: 边界名}。"""
+    own = set(interfaces(info))
+    return {f["id"]: interface_patch(info, spec, region, f["name"])[0] if f["name"] in own else f["name"] for f in info["faces"] if region in f["bodies"]}
+
+
+def adopt(case, info, spec, name, M, region) -> int:
+    """把划好的网格（几何单位，边界已经按 patches_of 命名）写成算例的 polyMesh，返回单元数。"""
+    uniq = sorted(set(patches_of(info, spec, name).values()))
+    lost = [p for p in uniq if M["patches"].get(p, {}).get("n", 0) == 0]
+    if lost:
+        raise SimError(f"边界 {'、'.join(lost)} 在网格里消失了。这些面相对网格太小，请在 mesh.refine 里给它们更小的 size")
+    types, extra = patch_types(spec, info, uniq)
+    for f in interfaces(info):
+        if name in f.split("_to_"):
+            q, other = interface_patch(info, spec, name, f)
+            types[q], extra[q] = ("mappedWall", mapped(info, name, other)) if spec["physics"] == "heat" else ("wall", {})
+    patches = []
+    for p, v in M["patches"].items():
+        if v["n"] == 0:
+            continue
+        if p not in types:
+            raise SimError(f"网格外表面有 {v['n']} 个面不属于任何边界（{p}）：几何表面没有封闭")
+        patches.append((p, types[p], v["start"], v["n"], extra.get(p, {})))
+    files.write_polymesh(case / "计算" / "constant" / region / "polyMesh", M["points"] * info["scale"], (M["off"], M["lab"]), M["owner"], M["neighbour"], patches)
+    return int(max(M["owner"].max(), M["neighbour"].max() if len(M["neighbour"]) else 0)) + 1
 
 
 def _planar(case, info, spec, plan, regions, say, job):

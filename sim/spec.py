@@ -251,7 +251,7 @@ def normalize(raw: dict, info: dict) -> dict:
     # 网格、数值、运行
     m = s.get("mesh") or {}
     m = {"quality": m} if isinstance(m, str) else m
-    _only(m, ["quality", "size", "bodies", "refine", "layers", "mesher", "growth", "curvature", "quads", "structured", "divisions", "thickness", "wake", "sweep"], "mesh")
+    _only(m, ["quality", "size", "bodies", "refine", "layers", "mesher", "growth", "curvature", "quads", "structured", "divisions", "thickness", "wake", "sweep", "kind"], "mesh")
     m.setdefault("quality", "medium")
     if m["quality"] not in ("coarse", "medium", "fine"):
         raise SimError("mesh.quality 只能是 coarse、medium、fine")

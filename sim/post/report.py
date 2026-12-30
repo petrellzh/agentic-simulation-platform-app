@@ -22,7 +22,7 @@ KIND = {"inlet": "入口", "outlet": "出口", "freestream": "远场", "opening"
 PHYS = {"flow": "流场", "heat": "传热", "structure": "结构受力", "fsi": "流固耦合", "openfoam": "OpenFOAM "}
 WORDS = {"velocity": ("速度", "m/s"), "flow": ("体积流量", "m³/s"), "mass_flow": ("质量流量", "kg/s"), "pressure": ("压力", "Pa"), "total_pressure": ("总压", "Pa"), "temperature": ("温度", "K"), "heat_flux": ("热流", "W/m²"), "heat": ("发热量", "W"), "convection": ("对流换热", ""), "slip": ("滑移", ""),
          "adiabatic": ("绝热", ""), "rotate": ("转速", "rpm"), "roughness": ("粗糙度", "m"), "emissivity": ("发射率", ""), "contact_resistance": ("接触热阻", "m²·K/W"), "force": ("合力", "N"), "values": ("强制位移（几何单位）", ""), "dirs": ("约束方向", ""), "value": ("数值", ""), "traction": ("面力", "Pa"), "stiffness": ("刚度", "N/m³"),
-         "pair": ("配对面", ""), "average": ("平均压力", ""), "backflow": ("回流温度", "K"), "intensity": ("湍流度", ""), "length": ("湍流尺度", "m"), "profile": ("速度分布", ""), "h": ("换热系数", "W/(m²·K)")}
+         "pair": ("配对面", ""), "average": ("平均压力", ""), "backflow": ("回流温度", "K"), "intensity": ("湍流度", ""), "length": ("湍流尺度", "m"), "turbulence": ("湍流", ""), "profile": ("速度分布", ""), "h": ("换热系数", "W/(m²·K)")}
 
 
 def tab(columns, rows, note=""):
@@ -56,7 +56,63 @@ def item(k, v):
         return ""
     n, u = WORDS.get(k, (k, ""))
     t = val(k, v)
+    if k == "turbulence":                                             # 里面写的就是湍流度、湍流尺度，不用再说一遍
+        return t
     return n if t == "是" else f"{n} {t}{' ' + u if u and 'K（' not in t and not isinstance(v, dict) else ''}"
+
+
+PATHS = {"numerics": "求解方法", "numerics.solver": "求解器", "numerics.flux": "通量格式", "numerics.algorithm": "压力速度耦合", "numerics.gradient": "梯度", "numerics.limiter": "梯度限制器", "numerics.convection": "动量方程的对流", "numerics.turbulence_convection": "湍流方程的对流", "numerics.energy_convection": "能量方程的对流",
+         "numerics.normal": "非正交修正", "numerics.time_scheme": "时间格式", "numerics.outer": "每步外迭代次数", "numerics.correctors": "压力修正次数", "numerics.non_orthogonal": "非正交修正次数", "numerics.relax": "松弛系数", "run.iterations": "最多迭代", "run.tolerance": "残差标准", "run.cores": "使用核数",
+         "physics": "算什么", "reference.temperature": "参考温度", "reference.pressure": "工作压力", "structure.analysis": "分析类型", "turbulence": "湍流模型", "turbulence.model": "湍流模型", "turbulence.wall": "壁面处理", "turbulence.delta": "滤波尺度", "turbulence.prandtl": "湍流普朗特数", "turbulence.coeffs": "模型系数", "time": "计算类型", "time.mode": "计算类型", "time.end": "总时长", "time.dt": "时间步", "time.co": "库朗数上限", "time.save": "保存帧数", "time.average_from": "开始统计的时间",
+         "compressible": "按可压缩计算", "gravity": "考虑重力", "radiation": "辐射换热", "mesh.quality": "网格精细程度", "mesh.size": "网格尺寸", "mesh.layers": "边界层"}
+
+
+def _word(p, v) -> tuple:
+    """设置里的一项（p 是用点连起来的位置）-> (中文名, 值)。"""
+    from ..foam import options
+    q, n = p.split("."), PATHS.get(p)
+    if not n:
+        up = next((PATHS[".".join(q[:i])] for i in range(len(q) - 1, 1, -1) if ".".join(q[:i]) in PATHS), "")
+        n = f"{q[1]} 的{(WORDS.get(q[-1]) or [{'type': '类型', 'material': '材料'}.get(q[-1], q[-1])])[0]}" if q[0] in ("boundaries", "bodies") and len(q) > 2 else f"{up} {q[-1]}".strip()
+    x = next((s[v][0] for s in (options.MODELS, options.CONV, options.GRAD, options.LIMITER, options.TIME, options.NORMAL, options.ALGO, options.SOLVER) if isinstance(v, str) and v in s), {**PHYS, "steady": "稳态", "transient": "瞬态", "coarse": "粗", "medium": "中", "fine": "细"}.get(v) if isinstance(v, str) else None)
+    return n, "是" if v is True else "否" if v is False else x or (KIND.get(v, v) if q[-1] == "type" else v)
+
+
+def changed(d, path="") -> str:
+    """用户在界面上改了哪几项，写成一行话。"""
+    out = []
+    for k, v in d.items():
+        p = f"{path}.{k}" if path else k
+        if isinstance(v, dict) and v:
+            out.append(changed(v, p))
+            continue
+        n, x = _word(p, v)
+        out.append(f"{n}恢复默认" if v is None else f"{n}改为 {x}")
+    return "，".join(out)
+
+
+def compare(old, new) -> list:
+    """两份设置不一样的地方：“最多迭代：默认 → 800”。"""
+    def flat(d, path=""):
+        for k, v in (d or {}).items():
+            p = f"{path}.{k}" if path else k
+            if path in ("boundaries", "bodies") and isinstance(v, str):      # 简写
+                v = {"type" if path == "boundaries" else "material": v}
+            if isinstance(v, dict) and v:
+                yield from flat(v, p)
+            else:
+                yield p, v
+    a, b = dict(flat(old)), dict(flat(new))
+    show = lambda p, d: "默认" if d.get(p) is None else str(_word(p, d[p])[1])[:60]
+    return [f"{_word(p, None)[0]}：{show(p, a)} → {show(p, b)}" for p in dict.fromkeys([*b, *a]) if a.get(p) != b.get(p)]
+
+
+def redrawn(old, new) -> list:
+    """几何的尺寸和部件前后有什么不同。"""
+    a, b = old["params"], new["params"]
+    out = [f"{b[k][0]}：{a[k][1]} → {b[k][1]}" for k in b if k in a and a[k][1] != b[k][1]]
+    out += [f"新增部件 {n}" for n in new["bodies"] if n not in old["bodies"]]
+    return out + [f"去掉部件 {n}" for n in old["bodies"] if n not in new["bodies"]]
 
 
 def md(t):
@@ -166,17 +222,18 @@ def build(case: Path, result, o: dict) -> Path:
     w = read_json(case / "网格" / "info.json") or {}
     if w:
         from ..mesh import view as MV
+        from ..mesh.plan import made
         cut = cut_axis(r) if r.dim == "3d" and r.physics != "structure" else None
         m, a = unpack(MV.build(case, info, None if not cut else {"axis": "xyz".index(cut), "at": 0.5}))
         rows, qs = [], w.get("quality") or {}
         for n, q in qs.items():
             lay = [x["coverage"] for x in ((w["bodies"].get(n) or {}).get("layer_result") or {}).values() if x.get("coverage") is not None]
-            rows.append([n, f"{q['cells']:,}", num(q["max_non_ortho"], 3), num(q["max_skewness"], 3), num(q["max_aspect"], 3), f"{min(lay):.0f}%～{max(lay):.0f}%" if lay else "—"])
+            rows.append([n, made(w["bodies"][n]) if (w["bodies"].get(n) or {}).get("mesher") else "—", f"{q['cells']:,}", num(q["max_non_ortho"], 3), num(q["max_skewness"], 3), num(q["max_aspect"], 3), f"{min(lay):.0f}%～{max(lay):.0f}%" if lay else "—"])
         if w.get("structure"):
-            rows.append(["、".join(w["structure"]["bodies"]) + "（结构）", f"{w['structure']['elements']:,}", "—", "—", "—", "—"])
+            rows.append(["、".join(w["structure"]["bodies"]) + "（结构）", "二阶单元（Gmsh）", f"{w['structure']['elements']:,}", "—", "—", "—", "—"])
         look, near = {"view": {"x": "+x", "y": "-y", "z": "+z"}[cut]} if cut else {}, close(info)
         fig = lambda t, **k: f'<figure>{img(render.draw(m, a, labels=False, **look, **k), t)}<figcaption>{t}{"，中间剖面" if cut else ""}</figcaption></figure>'
-        out.append("<h2>网格</h2>" + fig("网格") + (fig("物体附近的网格", zoom={"center": np.mean(near, axis=0).tolist(), "size": near[1][0] - near[0][0]}) if near else "") + tab(["部件", "单元数", "最大非正交角 °", "最大偏斜", "最大长宽比", "边界层完成度"], rows))
+        out.append("<h2>网格</h2>" + fig("网格") + (fig("物体附近的网格", zoom={"center": np.mean(near, axis=0).tolist(), "size": near[1][0] - near[0][0]}) if near else "") + tab(["部件", "划法", "单元数", "最大非正交角 °", "最大偏斜", "最大长宽比", "边界层完成度"], rows))
     # 计算
     out.append("<h2>计算过程</h2>" + tab(s["tables"][0]["columns"], s["tables"][0]["rows"]))
     out += [chart(q) for q in curves.charts(read_json(case / "计算" / "history.json") or {}, r.run.get("transient"), r.physics)]
@@ -202,7 +259,7 @@ def build(case: Path, result, o: dict) -> Path:
         out.append(f"<h2>{E(x['title'])}</h2>" + md(x.get("text")))
     # 复现
     from ..foam import runtime
-    out.append("<h2>怎么复现</h2>" + tab(["软件", "用途", "许可"], software(r)) + f'{"" if r.physics == "openfoam" else f"<details><summary>几何脚本</summary><pre>{E(c.script)}</pre></details>"}<details><summary>仿真设置</summary><pre>{E((case / "case.yaml").read_text(encoding="utf-8"))}</pre></details>')
+    out.append("<h2>怎么复现</h2>" + tab(["软件", "用途", "许可"], software(r, w)) + f'{"" if r.physics == "openfoam" else f"<details><summary>几何脚本</summary><pre>{E(c.script)}</pre></details>"}<details><summary>仿真设置</summary><pre>{E((case / "case.yaml").read_text(encoding="utf-8"))}</pre></details>')
     lib = ROOT / "web" / "src" / "lib"
     if not lib.exists():
         lib = ROOT / "web" / "lib"
@@ -229,11 +286,17 @@ def _free(c, info):
     return [*out, "<h3>算例文件</h3>", *body[:60]]
 
 
-def software(r):
-    out = []
+def software(r, w=None):
+    out, ways = [], {b.get("mesher") for b in ((w or {}).get("bodies") or {}).values()}
     if r.physics != "structure":
         out.append(["OpenFOAM v2512", "流场和传热求解", "GPL-3.0"])
     if r.struct is not None:
         out.append(["CalculiX 2.24", "结构求解", "GPL-2.0"])
-    out += [["Gmsh 4.15", "网格", "GPL-2.0"], ["CadQuery / OpenCASCADE", "几何", "Apache-2.0 / LGPL-2.1"], ["VTK / PyVista", "结果处理和出图", "BSD-3 / MIT"]]
+    if "icem" in ways:
+        out.append(["ICEM CFD", "网格，用的是这台电脑上装好的", "Ansys 商业许可"])
+    if ways & {"cartesian", "poly", "tet"}:
+        out.append(["cfMesh", "网格", "GPL-3.0"])
+    if not ways or r.struct is not None or ways - {"icem", "cartesian", "poly", "tet", "snappy", "blocks", "blockMesh", "snappyHexMesh"}:
+        out.append(["Gmsh 4.15", "网格", "GPL-2.0"])
+    out += [["CadQuery / OpenCASCADE", "几何", "Apache-2.0 / LGPL-2.1"], ["VTK / PyVista", "结果处理和出图", "BSD-3 / MIT"]]
     return out

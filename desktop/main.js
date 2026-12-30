@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const MAC = process.platform === "darwin", WIN = process.platform === "win32", NAME = "Agentic Simulation Platform", VERSION = "1.2.0";
+const MAC = process.platform === "darwin", WIN = process.platform === "win32", NAME = "Agentic Simulation Platform", VERSION = "1.3.0";
 const RES = process.env.SIM_ROOT ? path.dirname(process.env.SIM_ROOT) : process.resourcesPath, ROOT = process.env.SIM_ROOT || path.join(RES, "sim");
 const TOKEN = crypto.randomBytes(24).toString("base64url");
 app.setName(NAME);

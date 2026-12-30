@@ -13,7 +13,7 @@ import numpy as np
 from .. import config
 from ..config import SimError, cores, max_cells, memory
 from ..foam import runtime
-from ..foam.files import read_mesh, write_dict, write_polymesh
+from ..foam.files import read_mesh, write_dict
 from .snappy import _direction, feature_edges, level, stub, surface
 
 APP = {"cartesian": "cartesianMesh", "tet": "tetMesh", "poly": "pMesh"}
@@ -47,8 +47,7 @@ def mesh(case, info, spec, body, how, h, plan, refine, layers, region, say, job)
     if big := not (m.get("size") or (m.get("bodies") or {}).get(name, {}).get("size")) and {"tet": 1.4}.get(how):      # 同样的尺寸，四面体的单元数是六面体的好几倍
         h, plan = h * big, {**plan, "faces": {k: v * big for k, v in plan["faces"].items()}}
     ids = {f["id"]: f for f in info["faces"] if name in f["bodies"]}
-    iface = set(P_.interfaces(info))
-    patch = {i: (P_.interface_patch(info, spec, name, f["name"])[0] if f["name"] in iface else f["name"]) for i, f in ids.items()}
+    patch = P_.patches_of(info, spec, name)
     P, T, F = surface(case, info, name)
     uniq = sorted(set(patch.values()))
     tag = np.array([uniq.index(patch[i]) for i in F])
@@ -111,21 +110,6 @@ def mesh(case, info, spec, body, how, h, plan, refine, layers, region, say, job)
             raise SimError(f"{name} 的网格会有 {seen['cells'] / 1e4:.0f} 万个单元，已经停下，这台电脑（内存 {memory():.0f} GB）算不动这么大的网格。把 mesh.quality 调低，或者加大 mesh.size，减少局部加密")
     runtime.run([app], work, on_line=line, job=job, threads=np_)
     M = read_mesh(work / "constant" / "polyMesh")
-    lost = [p for p in uniq if M["patches"].get(p, {}).get("n", 0) == 0]
-    if lost:
-        raise SimError(f"边界 {'、'.join(lost)} 在网格里消失了。这些面相对网格太小，请在 mesh.refine 里给它们更小的 size")
-    types, extra = P_.patch_types(spec, info, uniq)
-    for f in iface:
-        if name in f.split("_to_"):
-            q, other = P_.interface_patch(info, spec, name, f)
-            types[q], extra[q] = ("mappedWall", P_.mapped(info, name, other)) if spec["physics"] == "heat" else ("wall", {})
-    patches = []
-    for p, v in M["patches"].items():
-        if v["n"] == 0:
-            continue
-        if p not in types:
-            raise SimError(f"网格外表面有 {v['n']} 个面不属于任何边界（{p}）：几何表面没有封闭")
-        patches.append((p, types[p], v["start"], v["n"], extra.get(p, {})))
-    write_polymesh(case / "计算" / "constant" / region / "polyMesh", M["points"] * info["scale"], (M["off"], M["lab"]), M["owner"], M["neighbour"], patches)
+    nc = P_.adopt(case, info, spec, name, M, region)
     config.remove(work / "constant" / "polyMesh")
-    return {"cells": int(max(M["owner"].max(), M["neighbour"].max())) + 1, "mesher": how, "size": h, "finest": float(min([h, *want.values()])), "layers": layers}
+    return {"cells": nc, "mesher": how, "size": h, "finest": float(min([h, *want.values()])), "layers": layers}

@@ -23,6 +23,7 @@ from sim import config, materials, spec
 from sim.agent import llm, loop, tools
 from sim.config import SimError, read_json
 from sim.foam import options, runtime
+from sim.mesh import find
 from sim.pipeline import Case
 from sim.post import report
 from sim.post.client import Worker
@@ -30,7 +31,7 @@ from sim.post.client import Worker
 from . import events, selfcheck
 from .project import Store
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 TOKEN = os.environ.get("SIM_TOKEN") or secrets.token_urlsafe(24)
 WEB = config.ROOT / "web" / "dist"
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -84,7 +85,7 @@ def public_settings():
     key = q.pop("api_key", "")
     q["has_key"] = bool(key)
     q["key_hint"] = f"…{key[-4:]}" if len(key) > 8 else ""
-    return {"llm": q, "mode": s.get("mode") or "smart", "instructions": s.get("instructions") or "", "author": s.get("author") or "", "cores": s.get("cores"), "ready": bool(q.get("model")), "skipped": bool(s.get("skipped")), "ui": s.get("ui") or {}}
+    return {"llm": q, "mode": s["mode"] if s.get("mode") in loop.MODES else "step", "instructions": s.get("instructions") or "", "author": s.get("author") or "", "cores": s.get("cores"), "ready": bool(q.get("model")), "skipped": bool(s.get("skipped")), "ui": s.get("ui") or {}}
 
 
 @app.get("/api/state")
@@ -131,6 +132,35 @@ def settings(d: dict):
     if set(d) != {"ui"}:
         events.send({"kind": "settings"})
     return public_settings()
+
+
+# ---------------------------------------------------------------- 电脑里的商业划网格软件
+@app.get("/api/meshers")
+def meshers(refresh: bool = False):
+    return find.scan(refresh)
+
+
+@app.post("/api/meshers")
+def mesher_path(d: dict):
+    """用户自己指定一个软件的位置；path 为空就回到自动查找。"""
+    k, p = d.get("key"), str(d.get("path") or "").strip()
+    if k not in find.PROGRAMS:
+        raise SimError("没有这个软件")
+    own = {**(config.settings().get("meshers") or {})}
+    own.pop(k, None)
+    if p:
+        if not find.right(k, p):
+            raise SimError(f"这个位置里没有找到 {find.PROGRAMS[k][0]}。请选它的安装文件夹，例如 {find.EXAMPLE[k]}")
+        own[k] = p
+    config.save_settings(meshers=own)
+    return find.scan(True)
+
+
+@app.post("/api/meshers/test")
+def mesher_test():
+    """让 ICEM CFD 各划一个结构化和非结构化的小网格，看接口通不通。"""
+    from sim.mesh import trial
+    return trial.run(lambda t: events.send({"kind": "mesher", "text": t}))
 
 
 # ---------------------------------------------------------------- 项目
@@ -232,7 +262,7 @@ def resume(pid: str):
 
 @app.post("/api/projects/{pid}/answer")
 def answer(pid: str, d: dict):
-    store.get(pid).agent.answer(bool(d.get("ok")), str(d.get("text") or ""))
+    store.get(pid).agent.answer(bool(d.get("ok")), str(d.get("text") or ""), d.get("choice") if isinstance(d.get("choice"), dict) else None)
     return {}
 
 
@@ -254,6 +284,16 @@ def import_local(pid: str, d: dict):
     return out
 
 
+@app.get("/api/projects/{pid}/meshers")
+def mesher_options(pid: str, refresh: bool = False):
+    """划网格之前的选择窗口要显示的内容。"""
+    from sim.mesh import choose
+    if refresh:
+        find.scan(True)
+    c = store.get(pid).case()
+    return choose.options(c, error=c.state.get("mesh_error") or "")
+
+
 @app.post("/api/projects/{pid}/act")
 def act(pid: str, d: dict):
     """用户直接在界面上做的一步：改参数、改脚本、改设置、划网格、求解、出报告。"""
@@ -272,8 +312,8 @@ def act(pid: str, d: dict):
                 raise SimError("设置要写成“键: 值”的形式")
         else:
             kw = {"changes": d.get("changes") or {}}
-    elif what in ("mesh", "solve"):
-        kw = {}
+    elif what in ("mesh", "solve"):                                   # choice：用户在窗口里选的工具和网格类型
+        kw = {"choice": d["choice"]} if isinstance(d.get("choice"), dict) else {}
     elif what == "openfoam":
         kw = {k: d[k] for k in ("set", "files", "edits", "steps", "title", "cores", "time_limit") if d.get(k) is not None}
         if not p.case().free or not kw:
@@ -606,6 +646,7 @@ def main():
     s.listen(256)                                                     # 先开始监听再报端口，窗口马上连过来也不会被拒绝
     parent_watch()
     print(json.dumps({"port": s.getsockname()[1], "token": None if os.environ.get("SIM_TOKEN") else TOKEN}), flush=True)
+    threading.Thread(target=find.scan, daemon=True).start()          # 先扫描一遍装了哪些商业划网格软件，划网格时窗口马上就能打开
     cfg = uvicorn.Config(app, log_level="warning", access_log=False, timeout_graceful_shutdown=3)
     try:
         uvicorn.Server(cfg).run(sockets=[s])

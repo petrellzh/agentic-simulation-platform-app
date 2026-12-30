@@ -111,7 +111,7 @@ def build(case: Path, info: dict, cut=None) -> bytes:
         if cut:
             lo, hi = np.array(info["bbox"]) * s
             ax = cut["axis"]
-            keep = (M["cc"][:, ax] - (lo[ax] + (hi[ax] - lo[ax]) * cut["at"])) * cut.get("side", 1) <= 0
+            keep = (M["cc"][:, ax] - (lo[ax] + (hi[ax] - lo[ax]) * cut["at"])) * cut.get("side", 1) <= 1e-6 * (hi[ax] - lo[ax])      # 单元中心正好在剖面上的，都算在留下的这一半
         for n, q in M["patches"].items():
             if two and q["type"] not in ("empty", "wedge"):
                 continue

@@ -30,7 +30,13 @@ function Standard({ c, busy }) {
 }
 function Row({ name, children }) { const app = useS((s) => s.app), [n, u] = NAMES[name] || app.words[name] || [name]; return <div className="row val"><span title={name}>{n}</span><span className="grow" />{children}{u && <i className="unit">{u}</i>}</div>; }
 
+function Way({ busy }) {                                                // 用什么划网格：在专门的窗口里选
+  const c = useS((s) => s.p.case);
+  return <div className="row val"><span>工具和类型</span><span className="grow" /><span className="mute">{c.way}</span><button className="link" disabled={busy} onClick={() => set({ dialog: { kind: "mesher", what: "mesh" } })}>换一种</button></div>;
+}
+const WAY = ["mesher", "kind", "structured", "quads"];
 function Val({ k, v, path, put, busy, app }) {                          // 任意一项设置：按值的类型给出对应的输入框
+  if (path[0] === "mesh" && path.length === 2 && WAY.includes(k)) return WAY.find((x) => x in useS.getState().p.case.raw.mesh) === k ? <Way busy={busy} /> : null;
   const w = NAMES[k] || app.words[k] || [k, ""], unit = typeof v === "string" ? "" : w[1];
   if (plain(v)) return <div className="group"><b title={k}>{w[0]}</b><div className="rows">{Object.entries(v).map(([a, b]) => <Val key={a} k={a} v={b} path={[...path, a]} put={put} busy={busy} app={app} />)}</div></div>;
   if (Array.isArray(v) && v.some(plain)) return <div className="group"><b title={k}>{w[0]}</b>{v.map((q, i) => <div className="rows" key={i}>{plain(q) ? Object.entries(q).map(([a, b]) => <Val key={a} k={a} v={b} path={path} put={(p, x) => { const l = v.slice(), t = p.slice(path.length); l[i] = deep(q, [a, ...t.slice(0)], x); put(path, l); }} busy={busy} app={app} />) : String(q)}</div>)}</div>;

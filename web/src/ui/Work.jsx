@@ -33,7 +33,7 @@ function Space({ tab, c, pid, busy }) {
   useEffect(() => { let x; try { x = new Viewer(el.current, { pick: (...a) => on.current.pick?.(...a), hover: (...a) => on.current.hover?.(...a) }); } catch (e) { toast("这台电脑的三维显示不可用：" + e.message); return; } setV(x); window.__viewer = x; return () => x.dispose(); }, []);
   const props = { v, c, pid, busy, on };
   return <div className="space"><div className="stage"><div className="canvas" ref={el} style={{ visibility: ready ? "" : "hidden" }} />{v && ready && <Views v={v} c={c} tab={tab} />}
-    {!ready && <div className="center">{tab === "geometry" ? <Empty icon={Box} title={c.status.geometry === "failed" ? "几何没有建成" : "还没有几何"}>{c.errors.geometry || "在左边说清楚形状和尺寸，或者把 STEP、STL 文件拖进来"}</Empty> : tab === "mesh" ? <Empty icon={Grid3x3} title="还没有网格">{c.errors.mesh || (c.status.setup === "ok" ? "" : "先有几何和设置，才能划网格")}{c.status.setup === "ok" && <Btn main icon={Grid3x3} disabled={busy} onClick={() => act("mesh")}>划分网格</Btn>}</Empty> : <Empty icon={LineChart} title="还没有结果">{c.errors.solve || ""}{c.status.mesh === "ok" && <Btn main icon={Play} disabled={busy} onClick={() => act("solve")}>开始计算</Btn>}</Empty>}</div>}
+    {!ready && <div className="center">{tab === "geometry" ? <Empty icon={Box} title={c.status.geometry === "failed" ? "几何没有建成" : "还没有几何"}>{c.errors.geometry || "在左边说清楚形状和尺寸，或者把 STEP、STL 文件拖进来"}</Empty> : tab === "mesh" ? <Empty icon={Grid3x3} title="还没有网格">{c.errors.mesh || (c.status.setup === "ok" ? "" : "先有几何和设置，才能划网格")}{c.status.setup === "ok" && <Btn main icon={Grid3x3} disabled={busy} onClick={() => remesh(c)}>划分网格</Btn>}</Empty> : <Empty icon={LineChart} title="还没有结果">{c.errors.solve || ""}{c.status.mesh === "ok" && <Btn main icon={Play} disabled={busy} onClick={() => remesh(c, "solve")}>开始计算</Btn>}</Empty>}</div>}
     <div id="overlay" /></div>
     {v && ready && (tab === "geometry" ? <Geometry {...props} /> : tab === "mesh" ? <Mesh {...props} /> : <Result {...props} />)}</div>;
 }
@@ -92,6 +92,8 @@ export function Drawer({ title, value, lang, run, onClose, busy, hint }) {
 }
 
 // ---------------------------------------------------------------- 网格
+// 划网格之前先让用户选工具和网格类型；网格已经划好时，计算就直接开始
+const remesh = (c, what = "mesh") => (c.free || (what === "solve" && c.status.mesh === "ok") ? act(what) : set({ dialog: { kind: "mesher", what } }));
 function Mesh({ v, c, pid, busy, on }) {
   const m = c.mesh, g = c.geometry, dark = useS((s) => s.dark), two = g.dim !== "3d", first = m.cut != null ? { axis: m.cut, at: 0.5, side: 1 } : null, [cut, setCut] = useState(first), [want, setWant] = useState(first), [groups, setGroups] = useState([]), [hidden, setHidden] = useState(new Set()), [load, setLoad] = useState(false), pack = useRef(null), seq = useRef(0);
   on.current = {};
@@ -109,17 +111,16 @@ function Mesh({ v, c, pid, busy, on }) {
     <Fold title="概况" open><dl className="kv num"><div><dt>单元总数</dt><dd>{m.cells?.toLocaleString()}</dd></div>{Object.entries(m.bodies || {}).map(([n, b]) => <Body key={n} n={n} b={b} q={m.quality?.[n]} u={m.unit} many={Object.keys(m.bodies).length > 1} />)}{m.structure && <><div><dt>结构单元</dt><dd>{m.structure.elements.toLocaleString()}（二阶四面体等）</dd></div>{m.structure.nodes && <div><dt>节点</dt><dd>{m.structure.nodes.toLocaleString()}</dd></div>}</>}{m.seconds != null && <div><dt>用时</dt><dd>{dur(m.seconds)}</dd></div>}</dl></Fold>
     {Object.values(m.bodies || {}).some((b) => b.layer_result && Object.keys(b.layer_result).length) && <Fold title="边界层" open><div className="tbl"><table><thead><tr><th>面</th><th className="r">要求</th><th className="r">实际</th></tr></thead><tbody>{Object.entries(m.bodies).flatMap(([, b]) => Object.entries(b.layer_result || {}).map(([f, x]) => <tr key={f}><td>{f}</td><td className="r num">{x.target}</td><td className="r num">{fmt(x.layers, 2)}</td></tr>))}</tbody></table></div></Fold>}
     {!two && <Fold title="剖开看" open right={load ? <Spin /> : cut && <button className="link" onClick={() => setCut(null)}>取消</button>}><Cut value={cut} onChange={setCut} bbox={g.bbox} unit={g.unit} /></Fold>}
-    <Fold title={c.free ? "重新生成" : "怎么划"} open>{!c.free && <Way c={c} busy={busy} />}<Btn small wide icon={RotateCw} disabled={busy || c.status.setup !== "ok"} onClick={() => act("mesh")}>重新划网格</Btn></Fold>
+    <Fold title={c.free ? "重新生成" : "怎么划"} open>{!c.free && <Way c={c} busy={busy} />}<Btn small wide icon={RotateCw} disabled={busy || c.status.setup !== "ok"} onClick={() => remesh(c)}>重新划网格</Btn></Fold>
     {!two && groups.length > 1 && <Fold title="显示的面">{[...new Set(groups.map((x) => x.name))].map((n) => <div className="row face" key={n} onClick={() => { const h = new Set(hidden); h.has(n) ? h.delete(n) : h.add(n); setHidden(h); }}><span className="nm">{n}</span><span className="grow" />{hidden.has(n) ? <EyeOff size={13} /> : <Eye size={13} />}</div>)}</Fold>}
   </aside>;
 }
 function Way({ c, busy }) {                                             // 精细程度、方法、尺寸、边界层
-  const app = useS((s) => s.app), raw = c.raw || {}, m = raw.mesh || {}, g = c.geometry, two = g.dim !== "3d", flow = raw.physics !== "structure", L = m.layers, own = L && typeof L === "object" && !Array.isArray(L) ? L : typeof L === "number" ? { n: L } : null, way = String(m.mesher || "auto");
+  const raw = c.raw || {}, m = raw.mesh || {}, g = c.geometry, two = g.dim !== "3d", flow = raw.physics !== "structure", L = m.layers, own = L && typeof L === "object" && !Array.isArray(L) ? L : typeof L === "number" ? { n: L } : null;
   const put = (d) => !busy && act("setup", { changes: { mesh: d } }), kind = L === false || L === 0 ? "none" : !own ? "" : own.y_plus && !own.n && !own.first ? (own.y_plus <= 5 ? "low" : "high") : "own";
   return <>
     <Seg small value={m.quality || "medium"} items={[["coarse", "粗"], ["medium", "中"], ["fine", "细"]]} onChange={(k) => k !== (m.quality || "medium") && put({ quality: k })} />
-    {flow && !two && <Pick label="方法" value={way === "auto" ? "" : way} auto="snappy" items={app.options.meshers || []} busy={busy} onChange={(v) => put({ mesher: v || null })} />}
-    {two && <Pick label="单元形状" value={m.quads === false ? "tri" : ""} auto="quad" items={[["quad", "四边形为主"], ["tri", "三角形"]]} busy={busy} onChange={(v) => put({ quads: v === "tri" ? false : null })} />}
+    {c.way && <div className="opt"><div className="row val"><span>工具和类型</span><span className="grow" /><button className="link" disabled={busy} onClick={() => remesh(c)}>换一种</button></div><p className="mute sm">{c.way}</p></div>}
     <Line label="整体尺寸" unit={g.unit}><Num value={m.size ?? null} placeholder="自动" disabled={busy} onCommit={(v) => put({ size: v > 0 ? v : null })} />{m.size != null && <button className="link mute" disabled={busy} onClick={() => put({ size: null })}>自动</button>}</Line>
     {flow && <Pick label="边界层" value={kind} auto="" items={[["none", "不加"], ["low", "解析到壁面", "第一层 y+ 约 1，算壁面摩擦和换热用"], ["high", "用壁面函数", "第一层 y+ 约 40，单元少"], ["own", "自己定"]]} busy={busy} onChange={(v) => put({ layers: { "": null, none: false, low: { y_plus: 1 }, high: { y_plus: 40 }, own: { n: 5, ratio: 1.2 } }[v] })} note={kind ? undefined : "层数和厚度按网格尺寸和湍流模型定"} />}
     {flow && kind === "own" && <><Line label="　层数"><Num value={own.n ?? null} placeholder="自动" disabled={busy} onCommit={(v) => put({ layers: { ...own, n: Math.round(v) } })} /></Line><Line label="　第一层厚度" unit={g.unit}><Num value={own.first ?? null} placeholder="自动" disabled={busy} onCommit={(v) => put({ layers: { ...own, first: v > 0 ? v : null } })} /></Line><Line label="　增长率"><Num value={own.ratio ?? null} placeholder="1.2" disabled={busy} onCommit={(v) => put({ layers: { ...own, ratio: v } })} /></Line></>}
@@ -138,7 +139,7 @@ function Solve({ c, busy, pid }) {
     <div><h2>{live ? (pr.stage || "正在计算") : st === "ok" ? "计算完成" : st === "stale" ? "设置或几何改过，结果需要更新" : st === "failed" ? "计算没有完成" : "还没有计算"}</h2>
       <p className="mute sm num">{live ? `${tr ? `时刻 ${fmt(pr.time, 4)} s` : `第 ${pr.step} 步`}` : run ? [run.app, `${run.cells?.toLocaleString()} 个单元`, `${run.cores} 核`, `用时 ${dur(run.elapsed)}`, run.reason].filter(Boolean).join("，") : c.status.mesh === "ok" ? "网格已经准备好" : "开始计算时会先自动划网格"}</p></div>
     <span className="grow" />
-    {busy ? <Btn icon={Square} onClick={stop}>停止</Btn> : <Btn main icon={Play} disabled={c.status.setup !== "ok"} onClick={() => act("solve")}>{run ? "重新计算" : "开始计算"}</Btn>}</div>
+    {busy ? <Btn icon={Square} onClick={stop}>停止</Btn> : <Btn main icon={Play} disabled={c.status.setup !== "ok"} onClick={() => remesh(c, "solve")}>{run ? "重新计算" : "开始计算"}</Btn>}</div>
     {live && <Progress d={pr} />}
     {c.errors.solve && !busy && <div className="note bad"><pre>{c.errors.solve}</pre></div>}
     {c.status.setup_error && c.geometry && <p className="mute sm">{c.status.setup_error}</p>}

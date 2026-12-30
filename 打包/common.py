@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-NAME, EXE, ID, VERSION = "Agentic Simulation Platform", "AgenticSimulationPlatform", "cn.simplatform.desktop", "1.2.0"
+NAME, EXE, ID, VERSION = "Agentic Simulation Platform", "AgenticSimulationPlatform", "cn.simplatform.desktop", "1.3.0"
 RAW = json.loads((HERE / "原料.json").read_text(encoding="utf-8"))
 
 

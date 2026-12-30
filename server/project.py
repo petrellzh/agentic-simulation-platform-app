@@ -10,13 +10,13 @@ from pathlib import Path
 
 from sim import config
 from sim.agent import tools
-from sim.agent.loop import Agent
+from sim.agent.loop import Agent, mode
 from sim.config import MAC, WIN, SimError, read_json, to_yaml, write_json
-from sim.foam import free, options, panel, runtime
+from sim.foam import free, panel, runtime
 from sim.foam.case import methods
 from sim.pipeline import Case
 from sim.post import curves
-from sim.post.report import KIND, WORDS, saved
+from sim.post.report import KIND, changed, saved
 
 from . import events
 
@@ -29,27 +29,7 @@ def folder_name(name: str) -> str:
     return "_" + s if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", s) else s      # Windows 的保留名
 
 
-PATHS = {"numerics": "求解方法", "numerics.solver": "求解器", "numerics.flux": "通量格式", "numerics.algorithm": "压力速度耦合", "numerics.gradient": "梯度", "numerics.limiter": "梯度限制器", "numerics.convection": "动量方程的对流", "numerics.turbulence_convection": "湍流方程的对流", "numerics.energy_convection": "能量方程的对流",
-         "numerics.normal": "非正交修正", "numerics.time_scheme": "时间格式", "numerics.outer": "每步外迭代次数", "numerics.correctors": "压力修正次数", "numerics.non_orthogonal": "非正交修正次数", "numerics.relax": "松弛系数", "run.iterations": "最多迭代", "run.tolerance": "残差标准", "run.cores": "使用核数",
-         "turbulence.model": "湍流模型", "turbulence.wall": "壁面处理", "turbulence.delta": "滤波尺度", "turbulence.prandtl": "湍流普朗特数", "turbulence.coeffs": "模型系数", "time": "计算类型", "time.mode": "计算类型", "time.end": "总时长", "time.dt": "时间步", "time.co": "库朗数上限", "time.save": "保存帧数", "time.average_from": "开始统计的时间",
-         "compressible": "按可压缩计算", "gravity": "考虑重力", "radiation": "辐射换热", "mesh.quality": "网格精细程度", "mesh.size": "网格尺寸", "mesh.layers": "边界层"}
-
-
-def changed(d, path="") -> str:
-    """用户在界面上改了哪几项，写成一行话。"""
-    out = []
-    for k, v in d.items():
-        p = f"{path}.{k}" if path else k
-        if isinstance(v, dict) and v:
-            out.append(changed(v, p))
-            continue
-        q, n = p.split("."), PATHS.get(p)
-        if not n:
-            up = next((PATHS[".".join(q[:i])] for i in range(len(q) - 1, 1, -1) if ".".join(q[:i]) in PATHS), "")
-            n = f"{q[1]} 的{(WORDS.get(q[-1]) or [{'type': '类型', 'material': '材料'}.get(q[-1], q[-1])])[0]}" if q[0] in ("boundaries", "bodies") and len(q) > 2 else f"{up} {q[-1]}".strip()
-        x = next((s[v][0] for s in (options.MODELS, options.CONV, options.GRAD, options.LIMITER, options.TIME, options.NORMAL, options.ALGO, options.SOLVER) if isinstance(v, str) and v in s), {"steady": "稳态", "coarse": "粗", "medium": "中", "fine": "细"}.get(v) if isinstance(v, str) else None)
-        out.append(f"{n}恢复默认" if v is None else f"{n}改为 {'是' if v is True else '否' if v is False else x or (KIND.get(v, v) if q[-1] == 'type' else v)}")
-    return "，".join(out)
+SURE = {"geometry": ("geometry",), "setup": ("geometry", "setup"), "openfoam": ("setup",), "mesh": ("geometry", "setup"), "solve": ("geometry", "setup", "mesh", "solve")}      # 用户自己做了这一步，等于确认了哪几步
 
 
 class Project:
@@ -110,7 +90,7 @@ class Project:
     # ---- 给界面的完整状态
     def shape(self):
         c = self.case()
-        return {"active": c.name, "mode": self.meta.get("mode") or config.settings().get("mode") or "smart", "cases": [self.case_brief(v) for v in [Case(self.dir), *Case(self.dir).variants()]], "case": self.case_state(c)}
+        return {"active": c.name, "mode": mode(self.dir), "cases": [self.case_brief(v) for v in [Case(self.dir), *Case(self.dir).variants()]], "case": self.case_state(c)}
 
     def full(self):
         return {**self.brief(), **self.shape(),
@@ -131,6 +111,9 @@ class Project:
                 out["geometry"]["viewFaces"] = [{k: f.get(k) for k in ("name", "bodies", "normal", "kind")} for f in [*info["faces"], *(info.get("sheet") or [])]]
         if st["setup"] == "ok":
             s = c.spec()
+            if info and not c.free:
+                from sim.mesh import choose
+                out["way"] = choose.text(choose.current(out["raw"], info, s))
             out["spec"] = {"physics": s["physics"], "transient": bool(s["time"].get("end")), "time": s["time"], "boundaries": {n: {**b, "label": KIND.get(b["type"], b["type"])} for n, b in s["boundaries"].items()}, "bodies": s["bodies"], "materials": {n: {k: v for k, v in (m or {}).items() if isinstance(v, (int, float, str))} for n, m in s["_mat"].items()}, "turbulence": (s.get("turbulence") or {}).get("model"), **self.effective(s), "mesh": s["mesh"], "run": s["run"], "notes": s.get("_note") or [], "structure": s.get("structure")}
         if c.free:
             out["free"] = {**panel.overview(c.dir, out["raw"] or {}), "base": self.rel(c.dir / free.SRC), "stamp": max((f.stat().st_mtime_ns for f in free.files(c.dir).values()), default=0)}
@@ -139,7 +122,7 @@ class Project:
             L = [b - a for a, b in zip(*info["bbox"])] if info else [1, 1, 1]
             from sim.mesh.plan import made
             from sim.post.auto import close
-            w["bodies"] = {n: {**b, "made": made(b.get("mesher"))} for n, b in (w.get("bodies") or {}).items()}
+            w["bodies"] = {n: {**b, "made": made(b)} for n, b in (w.get("bodies") or {}).items()}
             out["mesh"] = {**w, "cut": L.index(min(L)) if info and info["dim"] == "3d" and w.get("bodies") else None, "near": close(info) if info and info["dim"] != "3d" and w.get("bodies") else None, "seconds": c.state.get("mesh_seconds"), "stamp": (c.dir / "网格" / "info.json").stat().st_mtime}
         r = c.run_info
         if r:
@@ -248,9 +231,12 @@ class Project:
         except Exception as e:
             import traceback
             traceback.print_exc()
-            ok, text, ui = False, f"出错：{type(e).__name__}：{e}", {"line": "出错"}
+            text = config.full(e)
+            ok, text, ui = False, text or f"出错：{type(e).__name__}：{e}", {"line": text[:80] or "出错"}
         if ok and what == "setup" and kw.get("changes"):
             ui = {**ui, "line": changed(kw["changes"])}
+        if ok and not quiet and what in SURE:                         # 用户自己动手做的，就是确认过的
+            ctx.case.confirm(*(k for k in SURE[what] if ctx.case.status()[{"result": "solve"}.get(k, k)] == "ok" and not (k == "geometry" and ctx.case.free)))
         d = {"geometry": lambda: "改了几何" + ("参数 " + "，".join(f"{k}={v}" for k, v in kw["params"].items()) if kw.get("params") else "脚本"), "setup": lambda: "改了仿真设置" + (f"（{changed(kw['changes'])}）" if kw.get("changes") else ""), "mesh": lambda: "自己划了网格", "solve": lambda: "自己运行了求解", "report": lambda: "生成了报告", "openfoam": lambda: "改了算例：" + "；".join([f"{f} 的 " + "，".join(f"{k}={v}" for k, v in q.items() if not isinstance(v, dict)) for f, q in (kw.get("set") or {}).items()] + list(kw.get("files") or {}) + (["运行步骤"] if kw.get("steps") else []))}[what]()
         if not (quiet and ok):                                        # quiet：不是用户改的，成功了就不用记
             self.agent.changes.append(d + ("" if ok else f"（没有成功：{text[:200]}）"))

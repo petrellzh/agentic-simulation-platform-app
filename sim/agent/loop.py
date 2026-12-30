@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -23,8 +24,9 @@ from . import prompt, tools
 from .llm import Client, LLMError, Stopped
 
 ROUNDS = 80                                                           # 一次最多连续调用多少轮
-MODES = {"auto": "全自动", "smart": "大计算先问我", "confirm": "每次求解都问我"}
+MODES = {"step": "每一步都等我确认", "big": "大计算先问我", "auto": "全自动"}      # 旧版本存的 smart、confirm 不在里面，升级以后就是每一步都等
 BIG = 600                                                             # “大计算先问我”：预计超过这么多秒就先问
+YES = re.compile(r"(好的?|可以|行|对|是的?|嗯|没问题|没有问题|确认|确定|同意|继续|下一步|开始(计算|吧)?|通过|就这样|ok|okay|yes|好了|可以了|没错|正确|往下(做|走)?|接着做|吧|呀|啊|了|的|哦|，|。|！|\s)+", re.I)
 KEEP_IMAGES, CHUNK = 16, 8
 
 
@@ -43,6 +45,7 @@ class Agent:
         self.cfg = cfg                                                # 不给就用设置里的
         self.log = self.dir / "对话.jsonl"
         self.lock = threading.RLock()
+        self.owed: list = []                                          # 还没存进文件的内容
         self.msgs = self._load()
         self.thread = None
         self.halt = threading.Event()
@@ -71,9 +74,21 @@ class Agent:
         return out
 
     def _write(self, m):
-        self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self.log, "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(m, ensure_ascii=False, default=float) + "\n")
+        """接到对话文件的末尾。写不进去（多半是磁盘满了）就先留着，下次一起写，对话照常显示。"""
+        self.owed.append(json.dumps(m, ensure_ascii=False, default=float) + "\n")
+        size = None
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            size = self.log.stat().st_size if self.log.exists() else 0
+            with open(self.log, "ab") as f:
+                f.write("".join(self.owed).encode("utf-8"))
+            self.owed.clear()
+        except OSError:
+            try:
+                if size is not None:
+                    os.truncate(self.log, size)                       # 去掉写了一半的
+            except OSError:
+                pass
 
     def add(self, m):
         m.setdefault("time", time.time())
@@ -109,8 +124,9 @@ class Agent:
         m = {"role": "user", "text": text.strip(), "images": images or [], "files": files or [], **({"picked": picked} if picked else {})}
         with self.lock:
             if self.busy:
-                if self.pending:                                      # 正在等用户同意计算：说的话就是回答
-                    self.answer(False, text + (f"（{picked['text']}）" if picked else ""))
+                if self.pending:                                      # 正在等用户确认：说的话就是回答
+                    ok = self.pending.get("kind") != "mesher" and not picked and len(text.strip()) <= 16 and bool(YES.fullmatch(text.strip()))
+                    self.answer(ok, "" if ok else text + (f"（{picked['text']}）" if picked else ""))
                     return
                 self.queue.append(m)
                 self._status()
@@ -143,10 +159,10 @@ class Agent:
             self.job.stop()
         self._answer.set()
 
-    def answer(self, ok: bool, text=""):
-        """回答“要不要开始计算”。"""
+    def answer(self, ok: bool, text="", choice=None):
+        """用户回答了确认卡片。choice：选网格工具的窗口里选了什么。"""
         if self.pending:
-            self.pending["ok"], self.pending["text"] = ok, text
+            self.pending.update(ok=ok, text=text, choice=choice)
             self._answer.set()
 
     def _start(self):
@@ -263,15 +279,22 @@ class Agent:
             v = Client({**self._cfg(), "model": self._cfg()["vision_model"], "vision": True})
             r = v.reply("你替一个不能看图的助手描述图片。准确、具体，只写看到的，不猜测；读得出的数字和文字都写出来。", [{"role": "user", "text": q or "描述这张图。", "images": images}], [], None, self.halt.is_set)
             return "".join(b["text"] for b in r["blocks"] if b["type"] == "text").strip()
-        return tools.Ctx(self.dir, self.worker, emit, self.job, bool(client and client.vision), describe if self._cfg().get("vision_model") else None, self._approve)
+        return tools.Ctx(self.dir, self.worker, emit, self.job, bool(client and client.vision), describe if self._cfg().get("vision_model") else None, self._approve, self._wait, mode(self.dir))
 
     def _approve(self, title, cells=0, seconds=None, runs=1):
-        """需要时先问用户。返回 None 表示可以开始，否则返回给模型看的说明。"""
-        mode = (read_json(self.dir / "项目.json", {}) or {}).get("mode") or config.settings().get("mode") or "smart"
-        if mode == "auto" or mode == "smart" and seconds is not None and seconds < BIG:
+        """开始计算之前，需要时先问用户。返回 None 表示可以开始，否则返回给模型看的说明。"""
+        m = mode(self.dir)
+        if m == "auto" or m == "big" and seconds is not None and seconds < BIG:
             return None
+        p = self._wait(kind="solve", title=title, cells=cells, seconds=seconds, runs=runs)
+        if p.get("ok"):
+            return None
+        return "用户没有同意开始计算。" + (f"用户说：{p['text']}" if p.get("text") else "先不要求解，问清楚要怎么改。")
+
+    def _wait(self, **q) -> dict:
+        """把一张确认卡片放到界面上，停下来等用户回答。返回的字典里有 ok、text（用户说的话）、choice。"""
         self._answer.clear()
-        self.pending = {"id": time.time(), "title": title, "cells": cells, "seconds": seconds, "runs": runs, "about": tools.duration(seconds) if seconds else ""}
+        self.pending = {"id": time.time(), **q, "about": tools.duration(q["seconds"]) if q.get("seconds") else ""}
         self._status()
         t = time.time()
         self._answer.wait()
@@ -282,9 +305,7 @@ class Agent:
         self._status()
         if self.halt.is_set():
             raise runtime.Stopped("已停止")
-        if p.get("ok"):
-            return None
-        return "用户没有同意开始计算。" + (f"用户说：{p['text']}" if p.get("text") else "先不要求解，问清楚要怎么改。")
+        return p
 
     # ---- 主循环
     def _run(self):
@@ -301,11 +322,8 @@ class Agent:
         except LLMError as e:
             self.add({"role": "note", "kind": "error", "code": e.code, "text": str(e)})
         except Exception as e:
-            f = config.DATA / ".日志" / "对话错误.log"
-            f.parent.mkdir(parents=True, exist_ok=True)
-            with open(f, "a", encoding="utf-8") as h:
-                h.write(f"\n{time.strftime('%F %T')}\n{traceback.format_exc()}")
-            self.add({"role": "note", "kind": "error", "code": "internal", "text": f"程序内部出错：{type(e).__name__}：{str(e)[:300]}"})
+            config.log_error("对话错误.log", traceback.format_exc())
+            self.add({"role": "note", "kind": "error", "code": "internal", "text": config.full(e) or f"程序内部出错：{type(e).__name__}：{str(e)[:300]}"})
         finally:
             self.live, self._buf, self.job, self.pending = {}, [], None, None
             q, self.queue = self.queue, []
@@ -422,6 +440,12 @@ class Agent:
         if last:
             t += "\n\n用户最近一条消息的原文：\n" + last["text"]
         self.add({"role": "compact", "text": t, "context": "<项目当前状态>\n" + tools.state_text(self._ctx()) + "\n</项目当前状态>\n\n请接着往下做。"})
+
+
+def mode(folder) -> str:
+    """这个项目做到哪里要停下来等用户：项目自己的选择，没有就用设置里的，再没有就是每一步都等。"""
+    m = (read_json(Path(folder) / "项目.json", {}) or {}).get("mode") or config.settings().get("mode")
+    return m if m in MODES else "step"
 
 
 def _brief(a):

@@ -32,7 +32,7 @@ name("wall", "rest")
 FLOW = {"physics": "flow", "bodies": {"water": {"material": {"rho": 1000, "mu": 0.001}}}, "turbulence": "laminar",
         "boundaries": {"inlet": {"type": "inlet", "velocity": 0.02, "profile": "developed"}, "outlet": "outlet"}, "run": {"iterations": 400}}
 # 网格方法: (压降和理论值最多差多少, 用这种方法时应该占多数的单元)
-MESH = {"snappy": (.03, "hex"), "cartesian": (.03, "hex"), "poly": (.05, "poly"), "tet": (.05, "tet"), "sweep": (.03, "hex"), "gmsh": (.10, None)}
+MESH = {"snappy": (.03, "hex"), "cartesian": (.03, "hex"), "poly": (.05, "poly"), "tet": (.05, "tet"), "sweep": (.03, "hex"), "blocks": (.03, "hex"), "gmsh": (.10, None)}
 # 求解程序各不相同的官方算例，每个只算几步
 CASES = {
     "multiphase/interFoam/laminar/damBreak/damBreak": "溃坝，两种流体",

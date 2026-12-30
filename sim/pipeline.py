@@ -131,6 +131,40 @@ class Case:
             t.pop("wall")
         return sha(self.mesh_key(s), {**d, **({"numerics": n} if "numerics" in s else {}), **({"turbulence": t} if s.get("turbulence") else {})})
 
+    def _content(self, step):
+        """某一步现在的内容的指纹。内容改了，用户以前的确认就不算数了。step：geometry、setup、mesh、solve（同意开始计算）、result（看过结果）。"""
+        if step == "geometry":
+            return self.geometry_key() if self.script else None
+        if step == "setup":
+            return sha(self._settings(), free.solve_key(self.dir, self.spec()) if self.free else None)
+        return self.mesh_key() if step == "mesh" else self.solve_key()
+
+    def confirm(self, *steps):
+        self._mark(sure={**(self.state.get("sure") or {}), **{k: self._content(k) for k in steps}})
+        self.showed(*steps)
+
+    def showed(self, *steps):
+        """记下用户看到的几何和设置是什么样，下次再问时好写明改了哪些。"""
+        new = {}
+        if "setup" in steps and not self.free:
+            new["setup"] = self._settings()
+        if "geometry" in steps and (i := self.info):
+            new["geometry"] = {"params": {k: [p.get("note") or k, p.get("value")] for k, p in (i.get("params") or {}).items()}, "bodies": [b["name"] for b in i["bodies"]]}
+        if new:
+            self._mark(shown={**(self.state.get("shown") or {}), **new})
+
+    def _settings(self) -> dict:
+        """设置里要用户确认的部分。网格那一段不算：选网格工具、划完网格都会另外请用户确认。"""
+        return {k: v for k, v in self.raw().items() if k not in ("title", "notes", "mesh")}
+
+    def sure(self, step) -> bool:
+        """用户确认过这一步现在的内容没有。"""
+        try:
+            k = self._content(step)
+        except SimError:
+            return False
+        return k is not None and (self.state.get("sure") or {}).get(step) == k
+
     def status(self) -> dict:
         """各步的状态：none（没做）、ok、stale（过期）、failed。"""
         st, out = self.state, {}
@@ -291,6 +325,11 @@ class Case:
             shutil.copytree(self.dir / "几何", c.dir / "几何", dirs_exist_ok=True)
             if self.state.get("geometry") == self.geometry_key():
                 c._mark(geometry=c.geometry_key(), geometry_error=None)
+                if self.sure("geometry"):
+                    c.confirm("geometry")
+        way = self.state.get("choice")
+        if self.dir != c.dir and way and way.get("key") == self.geometry_key():      # 只改参数或设置的方案，沿用已经选好的划网格工具
+            c._mark(choice={**way, "key": c.geometry_key()})
         return c
 
 

@@ -44,11 +44,13 @@ const reload = later(async () => {
   if (S().pid === pid) set({ p });
 }, 120);
 // ---- 后台事件
+const STEPTAB = { geometry: "geometry", setup: "setup", mesh: "mesh", result: "result" };
 function event(ev) {
   const { kind, data, project } = ev, s = S();
   if (kind === "hello") { if (!s.online || s.hello) { refresh().catch(() => {}); if (s.pid) open(s.pid, s.tab); } return set({ online: true, hello: true }); }
   if (kind === "resync") { refresh().catch(() => {}); return s.pid && open(s.pid, s.tab); }
   if (kind === "projects") return list();
+  if (kind === "mesher") return set({ trial: ev.text });                // 设置里“试一下 ICEM CFD”的进度
   if (kind === "settings") return GET("/api/state").then((app) => set({ app, settings: app.settings })).catch(() => {});
   if (kind === "busy" || kind === "msg") list();
   if (project !== s.pid) return;
@@ -72,7 +74,14 @@ function event(ev) {
   } else if (kind === "tool") { set({ agent: { ...s.agent, live: data } }); if (data.tool?.name === "solve" || data.tool?.name === "study") set({ progress: null, ...(s.ui.follow !== false ? { tab: "solve" } : {}) }); }
   else if (kind === "say") set({ agent: { ...s.agent, live: { ...s.agent.live, say: data } }, say: data });
   else if (kind === "solve") set({ progress: data, agent: { ...s.agent, live: { ...s.agent.live, solve: data } } });
-  else if (kind === "busy") { const { running, what, ...agent } = data; set({ agent, running: running ?? s.running, say: null }); if (running && what === "solve") set({ progress: null, tab: "solve" }); if (!agent.busy && !running) { set({ progress: null }); reload(); } }
+  else if (kind === "busy") {
+    const { running, what, ...agent } = data, q = agent.pending, now = q && q.id !== s.agent.pending?.id; set({ agent, running: running ?? s.running, say: null });
+    if (now && q.kind === "mesher") set({ dialog: { kind: "mesher" } }); else if (now && s.ui.follow !== false && STEPTAB[q.kind]) set({ tab: STEPTAB[q.kind] });      // 请用户确认哪一步，右边就切到哪一页
+    if (!q && s.dialog?.kind === "mesher" && !s.dialog.what) set({ dialog: null });
+    if (!q && s.agent.pending && s.ui.follow !== false && ["solve", "study"].includes((agent.live || s.agent.live)?.tool?.name)) set({ progress: null, tab: "solve" });      // 确认完马上开始算，右边回到计算那一页
+    if (running && what === "solve") set({ progress: null, tab: "solve" });
+    if (!agent.busy && !running) { set({ progress: null }); reload(); }
+  }
   else if (kind === "case" || kind === "project") reload();
 }
 export async function start() {
@@ -106,7 +115,7 @@ export const send = guard(async (text) => {
 export const mode = guard(async (k) => { if (S().pid) await change({ mode: k }); else await post("/api/settings", { mode: k }); });
 export const act = guard(async (what, kw = {}) => { set({ running: true }); try { await post(`${of(S().pid)}/act`, { what, ...kw }); } catch (e) { set({ running: false }); throw e; } return true; });     // 先标成运行中：很快做完的操作，“结束”会比这次请求的回答先到
 export const stop = guard(async () => { await post(`${of(S().pid)}/stop`); });
-export const answer = guard(async (ok, text = "") => { await post(`${of(S().pid)}/answer`, { ok, text }); });
+export const answer = guard(async (ok, text = "", choice) => { await post(`${of(S().pid)}/answer`, { ok, text, choice }); });
 export const resume = guard(async () => { await post(`${of(S().pid)}/resume`); });
 export const change = guard(async (kw, pid) => { const id = pid || S().pid, p = await patch(of(id), kw); if (id === S().pid) { take(p); if (kw.active) set({ sel: new Set() }); } });
 const attach = (pid, fs) => set({ files: { ...S().files, [pid]: [...(S().files[pid] || []).filter((f) => !fs.some((x) => x.name === f.name)), ...fs] } });

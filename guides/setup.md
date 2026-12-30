@@ -17,7 +17,7 @@
 | radiation | true：考虑辐射。各面 emissivity 默认 0.9 左右 |
 | rotating | [{axis, center, rpm, radius, from, to, walls: [跟着转的面]}]：稳态用旋转坐标系。from、to 是沿轴的范围 |
 | sources | [{box: [[x,y,z],[x,y,z]] 或 cylinder 或 body, heat: W, momentum: [N/m³], porous}] |
-| mesh | {quality: coarse/medium/fine, size: 全局尺寸, bodies: {部件: {size, quality}}, refine: [{faces: [面], size}, {box: [[..],[..]], size}], layers: {n, first, ratio, y_plus, faces} 或 false} |
+| mesh | {quality: coarse/medium/fine, size: 全局尺寸, bodies: {部件: {size, quality}}, refine: [{faces: [面], size}, {box: [[..],[..]], size}], layers: {n, first, ratio, y_plus, faces} 或 false}。用哪个工具、划哪种网格（mesher、kind）不在这里写，见网格说明 |
 | run | {iterations: 最大迭代数, tolerance: 残差, cores, time_limit: 秒} |
 | numerics | 求解器（压力基/密度基）、对流、梯度、时间格式、算法、松弛系数，一般不用写；要改先读专题 methods |
 | monitor | {forces: [{name, faces: [面], drag: [1,0,0], lift: [0,1,0], velocity, area: m², length: m}], probes: {名字: [x,y,z]}} |

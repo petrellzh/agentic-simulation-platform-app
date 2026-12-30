@@ -384,6 +384,8 @@ def run(args, case: Path, log=None, np=1, on_line=None, job=None, timeout=None, 
 
 def explain(app, tail, code):
     """从输出里取出 OpenFOAM 的报错正文。"""
+    if "No space left on device" in tail or config.full():
+        return f"{app} 没有做完：" + (config.full() or "磁盘满了，文件写不进去。清理出一些空间，或者删掉不用的项目，再接着做")
     m = re.search(r"-->\s*FOAM (?:FATAL|parsing)[^\n]*\n(.*?)(?:\n\s*From |\nFOAM (?:exiting|aborting|parallel)|\Z)", tail, re.S)
     if m:
         body = " ".join(re.sub(r"^\[\d+\]", "", x).strip() for x in m[0].splitlines() if x.strip())

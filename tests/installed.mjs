@@ -11,6 +11,7 @@ fs.mkdirSync(out, { recursive: true }); fs.rmSync(data, { recursive: true, force
 // 用一段录音当话筒。Mac 上要人点系统的话筒授权，只直接检查识别
 const WAV = path.resolve(out, "voice.wav"), MIC = MAC ? [] : ["--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${WAV}%noloop`];
 fs.copyFileSync(path.join(import.meta.dirname, "语音.wav"), WAV);
+const ICEM = (process.env.ICEM || "").split(",").filter(Boolean);      // 哪几个示例在窗口里选 ICEM CFD（要先放好测试替身）
 const bad = [], rows = [], errs = [], say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a), check = (ok, what) => { say(ok ? "通过  " : "没通过", what); if (!ok) bad.push(what); return ok; };
 const until = async (f, s, step = 0.5) => { for (let t = 0; t < s; t += step) { const v = await f(); if (v) return v; await sleep(step); } return null; };
 
@@ -20,6 +21,11 @@ const send = (method, params = {}) => new Promise((r, no) => { const k = ++id, t
 const js = async (e) => { const r = await send("Runtime.evaluate", { expression: `(async()=>{${e}})()`, awaitPromise: true, returnByValue: true }); if (!r.result || r.result.exceptionDetails) throw new Error(JSON.stringify(r.error || r.result.exceptionDetails.exception?.description).slice(0, 600)); return r.result.result.value; };
 const api = (m, p, b) => js(`const r=await fetch(${JSON.stringify(p)},{method:${JSON.stringify(m)},headers:{"content-type":"application/json"},body:${b === undefined ? "undefined" : JSON.stringify(JSON.stringify(b))}});const t=await r.text();if(!r.ok)throw new Error(t.slice(0,500));return JSON.parse(t)`);
 const text = () => js("return document.body?.innerText||''");
+const wide = async (n) => {                                         // 说明文档用的大图：浅色，1440×900 的 1.25 倍
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1.25, mobile: false });
+  const was = await js("const r=document.documentElement,t=r.dataset.theme;r.dataset.theme='light';return t"); await sleep(1.5); await shot(n);
+  await js(`document.documentElement.dataset.theme=${JSON.stringify(was)}`); await send("Emulation.clearDeviceMetricsOverride"); await sleep(1);
+};
 const shot = async (n) => { const r = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(out, `${String(++shots).padStart(2, "0")}-${n}.png`), Buffer.from(r.result.data, "base64")); };
 const desk = (n) => { const f = path.resolve(out, `桌面-${n}.png`); try { if (WIN) execSync(`powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${f}')"`); else if (MAC) execSync(`screencapture -x "${f}"`); } catch (e) { say("桌面截图没有成功：", String(e.message).slice(0, 200)); } };
 async function click(s, sel = "button,label") {
@@ -53,10 +59,13 @@ async function example(n) {
   const p = await until(async () => (await api("GET", "/api/projects")).find((x) => !old.includes(x.id)), 20); if (!p) throw new Error("没有建出项目");
   await sleep(1); let q = await idle(p.id, 180); if (!check(q.case.status.geometry === "ok", `${title}：建出几何`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 800));
   await click("几何", ".tabs button"); await sleep(3); await shot(`${n}-几何`);
-  await click("计算", ".tabs button"); const t0 = Date.now(); await click("开始计算"); await sleep(1.5); await shot(`${n}-计算`);
+  await click("计算", ".tabs button"); await click("开始计算"); if (!check(await until(() => js("return !!document.querySelector('.mesher .m-tools')"), 60), `${title}：划网格之前弹出窗口，让用户选工具和网格类型`)) throw new Error((await text()).slice(-600));
+  const tools = await js("return [...document.querySelectorAll('.m-tool')].map((x)=>x.innerText.replace(/\\s+/g,' ')).join('；')"); say("       能选的工具：", tools); if (ICEM.includes(n)) { await click(await js("return [...document.querySelectorAll('.m-tool b')].map((x)=>x.innerText).find((x)=>x.startsWith('ICEM'))||'ICEM CFD'"), ".m-tool button"); await sleep(0.5); }
+  await shot(`${n}-选网格工具`); await wide(`${n}-选网格工具-大窗口`); const t0 = Date.now(); await click("确认，划网格并计算"); await sleep(1.5); await shot(`${n}-计算`);
   q = await idle(p.id, 2400); const s = Math.round((Date.now() - t0) / 1000);
   if (!check(q.case.run && q.case.status.solve === "ok", `${title}：算完，用了 ${s} 秒`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 1500));
-  rows.push({ name: n, title, seconds: s, run: q.case.run, summary: await api("GET", `/api/projects/${p.id}/summary`) }); fs.writeFileSync(path.join(out, "结果.json"), JSON.stringify(rows, null, 1));
+  if (ICEM.includes(n)) check(/ICEM CFD/.test(q.case.way) && Object.values(q.case.mesh.bodies).some((b) => b.mesher === "icem"), `${title}：网格是用选的 ICEM CFD 划的`);
+  rows.push({ name: n, title, way: q.case.way, seconds: s, run: q.case.run, summary: await api("GET", `/api/projects/${p.id}/summary`) }); fs.writeFileSync(path.join(out, "结果.json"), JSON.stringify(rows, null, 1));
   await click("网格", ".tabs button"); await sleep(3); await shot(`${n}-网格`);
   await click("结果", ".tabs button"); await sleep(5); await shot(`${n}-结果`);
   return p.id;

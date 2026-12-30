@@ -1,1 +1,1 @@
-{ "name": "agentic-simulation-platform", "productName": "Agentic Simulation Platform", "version": "1.2.0", "description": "用对话完成流场、传热、流固耦合和固体受力仿真", "main": "main.js", "type": "commonjs", "private": true }
+{ "name": "agentic-simulation-platform", "productName": "Agentic Simulation Platform", "version": "1.3.0", "description": "用对话完成流场、传热、流固耦合和固体受力仿真", "main": "main.js", "type": "commonjs", "private": true }

@@ -68,7 +68,13 @@ TOOLS = [
         "files": _o("写整个文件：{路径: 内容}，如 {\"constant/g\": \"dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);\"}。写 null 删除；内容写成 \"tutorial:官方算例里的文件路径\" 就原样取那个文件，写成 \"输入:文件名\" 就取用户导入的文件"),
         "steps": _a("依次运行的程序，如 [\"restore0\", \"blockMesh\", \"setFields\", \"interFoam\"]。不要写 decomposePar、mpirun，并行由平台处理", {"type": "string"}),
         "title": _s("算例标题"), "cores": {"type": "integer", "description": "用几个核，默认自动"}, "time_limit": {"type": "number", "description": "求解最多用多少秒，到时间就存结果停下"}}),
-    _t("mesh", "按当前设置划网格，返回单元数、质量、边界层情况和一张图。几何或网格设置改了以后要重新划。"),
+    _t("confirm", "一步做完、自己检查过没有问题以后，请用户确认，再做下一步。界面上会显示一张卡片，用户点“没问题”或者说要改什么，返回用户的回答。几何建好、设置写好、网格划好以后都要用。", {
+        "step": _s("请用户确认哪一步", enum=["geometry", "setup", "mesh", "result"]),
+        "summary": _s("给用户看的一两句话：做成了什么样，哪些是你假设的、要请用户留意。不要罗列界面上已经有的数字")}, ["step"]),
+    _t("mesh", "按当前设置划网格，返回单元数、质量、边界层情况和一张图。几何或网格设置改了以后要重新划。开始前平台会弹出窗口，由用户决定用哪个工具划（平台自带的开源工具，或者用户电脑里装的 ICEM CFD）、划结构化还是非结构化网格。你可以用下面的参数推荐，推荐会显示在窗口里，最后以用户选的为准，不要自己去改 mesh.mesher 和 mesh.kind。", {
+        "tool": _s("推荐的工具", enum=["snappy", "cartesian", "poly", "tet", "gmsh", "sweep", "blocks", "icem"]),
+        "kind": _s("推荐的网格类型", enum=["structured", "unstructured"]),
+        "why": _s("推荐的理由，一句话，给用户看")}),
     _t("solve", "用当前设置求解，算完返回结果摘要（关键数字、表格、提醒）和一张图。网格没划或过期时会先划网格。计算可能要几分钟到几十分钟。"),
     _t("results", "读当前方案的结果摘要。瞬态可以指定时刻，模态可以指定第几阶。", {"time": {"type": "number", "description": "时刻（秒），取最接近的保存时刻；-1 是最后一帧。模态、屈曲写序号，0 是第 1 阶；谐响应写频率"}}),
     _t("look", "画一张图来看几何、网格或结果。图会同时显示给用户。给 title 就把这张图存进报告。", {
@@ -156,13 +162,14 @@ def coerce(name: str, args: dict) -> dict:
 class Ctx:
     """一次工具调用需要的东西。emit(kind, data) 把进度发给界面。"""
 
-    def __init__(self, root, worker, emit=None, job=None, vision=False, describe=None, approve=None):
+    def __init__(self, root, worker, emit=None, job=None, vision=False, describe=None, approve=None, ask=None, mode="auto"):
         self.root = Case(root)
         self.worker = worker
         self.emit = emit or (lambda kind, data=None: None)
         self.job = job or runtime.Job()
         self.vision, self.describe = vision, describe
         self.approve = approve or (lambda **k: None)
+        self.ask, self.step = ask, bool(ask) and mode == "step"       # step：每做完一步都停下来等用户确认。用户自己在界面上点的操作不用再问
 
     @property
     def project(self) -> dict:
@@ -399,7 +406,7 @@ def mesh_text(w: dict, info: dict) -> str:
     L = [f"网格完成，共 {w['cells']:,} 个单元。"]
     for n, b in w["bodies"].items():
         q = (w.get("quality") or {}).get(n) or {}
-        s = f"- {n}：{b['cells']:,} 个单元" + (f"，{made(b['mesher'])}" if b.get("mesher") else "") + (f"，整体尺寸 {b['size']:.3g} {u}" if b.get("size") else "") + (f"，最细 {b['finest']:.3g}" if b.get("finest") else "") + (f"（{b['note']}）" if b.get("note") else "")
+        s = f"- {n}：{b['cells']:,} 个单元" + (f"，{made(b)}" if b.get("mesher") else "") + (f"，整体尺寸 {b['size']:.3g} {u}" if b.get("size") else "") + (f"，最细 {b['finest']:.3g}" if b.get("finest") else "") + (f"（{b['note']}）" if b.get("note") else "")
         if q:
             s += f"；最大非正交角 {q['max_non_ortho']:.0f}°，最大偏斜 {q['max_skewness']:.2g}" + ("" if q.get("ok") else "，质量偏差但可用：" + "；".join(q.get("problems") or []) if q.get("usable", True) else "，质量不合格：" + "；".join(q.get("problems") or []))
         L.append(s)
@@ -450,6 +457,211 @@ def size(n):
     return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1048576 else f"{n / 1048576:.1f} MB"
 
 
+# ---------------------------------------------------------------- 每一步都等用户确认
+STEP = {"geometry": "几何", "setup": "设置", "mesh": "网格", "result": "计算结果"}
+AFTER = {"geometry": "再用 setup 写设置", "setup": "再用 mesh 划网格", "mesh": "再用 solve 求解", "result": "再写报告"}
+
+
+def facts(ctx: Ctx, c: Case, step) -> list:
+    """确认卡片上列出的内容：[[名目, 内容], …]，都由程序从实际的几何、设置、网格里取，不经过模型转述。"""
+    i = c.info or {}
+    if step == "geometry":
+        two, u = i["dim"] != "3d", i["unit"]
+        d = [b - a for a, b in zip(*i["bbox"])][: 2 if two else 3]
+        names = list(dict.fromkeys(f["name"] for f in (i["edges"] if two else i["faces"])))
+        return [["大小", " × ".join(f"{x:.4g}" for x in d) + f" {u}" + {"2d": "（二维）", "axi": "（轴对称，绕 X 轴）"}.get(i["dim"], "")],
+                ["部件", "、".join(f"{b['name']}（{'流体' if b['kind'] == 'fluid' else '固体'}）" for b in i["bodies"][:8]) + (f"等 {len(i['bodies'])} 个" if len(i["bodies"]) > 8 else "")],
+                ["边" if two else "面", "、".join(names[:14]) + (f"等 {len(names)} 组" if len(names) > 14 else "")]]
+    if step == "setup":
+        s = c.spec()
+        if c.free:
+            r = c.raw()
+            return [["求解程序", s.get("app") or "没有，只划网格"], *([["参照算例", r["tutorial"]]] if r.get("tutorial") else []), ["步骤", " → ".join(s["steps"])]]
+        from ..post.report import KIND, PHYS, item
+        t, q = s["time"], s.get("structure") or {}
+        out = [["算什么", PHYS[s["physics"]] + "，" + ("瞬态，算到 " + num(float(t["end"])) + " s" if t.get("end") else {"modal": "模态", "buckling": "屈曲", "harmonic": "谐响应"}.get(q.get("analysis"), "稳态" if s["physics"] != "structure" else "静力"))]]
+        for b in i["bodies"]:
+            m = s["_mat"].get(b["name"])
+            if m:
+                w = [f"{n} {num(float(m[k]))}{v}" for k, n, v in (("rho", "密度", " kg/m³"), ("mu", "粘度", " Pa·s"), ("k", "导热系数", " W/(m·K)"), ("E", "弹性模量", " Pa")) if isinstance(m.get(k), (int, float)) and not (k == "k" and s["physics"] in ("flow", "structure")) and not (k == "E" and s["physics"] not in ("structure", "fsi"))]
+                out.append([b["name"], f"{(s['bodies'].get(b['name']) or {}).get('material') or '自定义材料'}（{'，'.join(w)}）"])
+        if s.get("turbulence"):
+            from ..foam import options
+            k = "DNS" if s["turbulence"].get("dns") else s["turbulence"].get("model")
+            re_ = [q["Re"] for q in (s.get("_re") or {}).values() if q.get("Re")]
+            out.append(["流动", (options.MODELS[k][0] if k in options.MODELS else {"laminar": "层流"}.get(k, str(k))) + (f"，雷诺数约 {num(max(re_))}" if re_ else "")])
+        out += [[n, KIND.get(b["type"], b["type"]) + "".join("，" + x for x in filter(None, (item(k, v) for k, v in b.items())))] for n, b in s["boundaries"].items() if b["type"] != "interface"][:16]
+        return out
+    if step == "mesh":
+        w = read_json(c.dir / "网格" / "info.json") or {}
+        from ..mesh.plan import made
+        out = [["单元数", f"{w.get('cells', 0):,}"]]
+        ways = list(dict.fromkeys(made(b) for b in (w.get("bodies") or {}).values() if b.get("mesher")))
+        if ways:
+            out.append(["划法", "、".join(ways)])
+        for n, q in (w.get("quality") or {}).items():
+            out.append(["质量" if len(w["quality"]) == 1 else f"{n} 的质量", ("合格" if q.get("ok") else "偏差但能用" if q.get("usable", True) else "不合格") + f"，最大非正交角 {q['max_non_ortho'] or 0:.0f}°，最大偏斜 {q['max_skewness'] or 0:.2g}"])
+        for b in (w.get("bodies") or {}).values():
+            for g in ((b.get("layers") or {}).get("groups") or [])[:3]:
+                out.append(["边界层", f"{'、'.join(g['faces'][:4])}：{g['n']} 层，第一层 {g['first']:.3g} {w.get('unit', '')}"])
+        return out
+    if step == "result":
+        try:
+            q = ctx.call("summary", c)
+        except SimError:
+            return []
+        return [[k["label"], f"{k['text']} {k['unit']}".strip()] for k in q["key"][:6]] + [["要留心", w] for w in q["warnings"][:3]]
+    return []
+
+
+def _brief(s, n=420):
+    """卡片上的说明太长时，在一句话的末尾截断。"""
+    s = (s or "").strip()
+    if len(s) <= n:
+        return s
+    i = max(s.rfind(x, 0, n) for x in "。；\n")
+    return s[:i + 1 if i > n // 3 else n].rstrip() + " ……"
+
+
+def _card(ctx: Ctx, step, summary="") -> str | None:
+    """请用户确认一步。返回 None 表示用户没有意见，否则是交给模型的话。ok 存在 _card.ok 里。"""
+    c = ctx.case
+    st, go = c.status(), None
+    if step == "mesh" or step == "setup" and st["mesh"] == "ok" and c.sure("mesh"):       # 下一步就是计算：把要算多久也写上，点了就直接开始
+        go = estimate(c)
+    asked = c.state.get("asked") or []                                # 问过一次又回来改的，说法不一样
+    again = step in asked
+    title = {"geometry": f"几何{'改' if again else '画'}好了，和你想的一样吗？", "setup": f"设置{'改' if again else '写'}好了，对吗？", "mesh": f"网格{'重新' if again else ''}划好了，可以吗？", "result": "计算结果没有问题的话，接着写报告？"}[step]
+    rows = facts(ctx, c, step)
+    old = (c.state.get("shown") or {}).get(step) if again else None
+    c._mark(asked=[*dict.fromkeys([*asked, step])])
+    c.showed(step)
+    if old:
+        from ..post.report import compare, redrawn
+        new = c.state["shown"][step]
+        if d := compare(old, new) if step == "setup" else redrawn(old, new):
+            rows.insert(0, ["这次改了", "；".join(d[:8]) + (f"；等 {len(d)} 处" if len(d) > 8 else "")])
+    a = ctx.ask(kind=step, title=title, summary=_brief(summary), facts=rows, seconds=go, next={"geometry": "没问题，下一步", "setup": "没问题，去划网格" if go is None else "没问题，开始计算", "mesh": "没问题，开始计算", "result": "没问题，写报告"}[step])
+    t = (a.get("text") or "").strip()
+    if a.get("ok"):
+        c.confirm(step, *(["solve"] if step == "mesh" or go is not None else []), *(["geometry"] if step == "setup" and not c.free else []))
+        ctx.emit("case")
+        return f"用户确认了{STEP[step]}。用户还说：{t}" if t else None
+    c._mark(sure={k: v for k, v in (c.state.get("sure") or {}).items() if k != step})
+    raise Refused(step, f"用户看过{STEP[step]}，还没有同意往下做。" + (f"用户说：{t}\n先按用户说的改好，再用 confirm 请用户确认，然后做下一步。" if t else f"用户没有说要改什么。用 ask_user 问清楚{STEP[step]}哪里要改，先不要往下做。"), t)
+
+
+class Refused(Exception):
+    """用户在确认卡片上说要改。"""
+
+    def __init__(self, step, text, said=""):
+        super().__init__(text)
+        self.step, self.said = step, said
+
+
+def need(ctx: Ctx, *steps, summary=""):
+    """“每一步都等我确认”时，做下一步之前检查前面几步：用户还没有确认过的，现在就问。返回用户顺带说的话。"""
+    if not ctx.step:
+        return ""
+    said = []
+    for k in steps:
+        c = ctx.case
+        if k == "geometry" and (c.free or c.status()["geometry"] != "ok") or c.sure(k):
+            continue
+        if t := _card(ctx, k, summary):
+            said.append(t)
+    return "\n".join(said)
+
+
+def then(ctx: Ctx, step) -> str:
+    """一步做完以后提醒模型：先请用户确认。"""
+    return f"\n（先自己检查。有问题就改；没有问题就用 confirm 请用户确认{STEP[step]}，{AFTER[step]}。）" if ctx.step and not ctx.case.sure(step) else ""
+
+
+def confirm(ctx: Ctx, step, summary=""):
+    c = ctx.case
+    st = c.status()
+    if step == "geometry" and c.free:
+        return Out("自由算例的几何写在网格字典里，不用单独确认。请用户确认设置（step: setup）。", ui={"line": "不用确认"})
+    if st[{"result": "solve"}.get(step, step)] != "ok":
+        raise SimError(f"{STEP[step]}还没有做好，不能请用户确认。" + (st.get("setup_error") or c.state.get(f"{step}_error") or ""))
+    if step == "mesh" and not all(q.get("usable", True) for q in ((read_json(c.dir / "网格" / "info.json") or {}).get("quality") or {}).values()):
+        raise SimError("网格质量不合格，不能求解。先改几何或网格设置重新划，再请用户确认")
+    if not ctx.step:
+        return Out("用户选的是中间不用停下来问，直接往下做。", ui={"line": "不用确认"})
+    if c.sure(step):
+        return Out(f"用户已经确认过{STEP[step]}，可以往下做。", ui={"line": f"{STEP[step]}已确认"})
+    t = _card(ctx, step, summary)
+    return Out(t or f"用户确认了{STEP[step]}，可以往下做：{AFTER[step]}。", ui={"line": f"{STEP[step]}没问题", "yes": True})
+
+
+def choose(ctx: Ctx, tool=None, kind=None, why=None, choice=None) -> str:
+    """划网格之前先定下来用哪个工具、划结构化还是非结构化。
+
+    “每一步都等我确认”时由用户在窗口里选，AI 给的只是推荐。choice：用户在界面上自己选好的。返回给模型看的话。"""
+    from ..mesh import choose as C
+    c = ctx.case
+    if c.free:
+        return ""
+
+    def take(q):
+        c.setup(C.apply(c, q))
+        c._mark(choice={"key": c.geometry_key(), **{k: q.get(k) for k in ("tool", "kind", "method")}})
+        ctx.emit("case")
+        return C.text(q)
+    if choice:
+        take(choice)
+        return ""
+    last, failed = c.state.get("choice") or {}, c.state.get("mesh_error") or ""
+    if not ctx.step:
+        if not (tool or kind):
+            return ""
+        o = C.options(c, tool, kind)
+        q = o["pick"]
+        if tool == "icem" and q["tool"] != "icem" or kind and q["kind"] != kind:
+            raise SimError(C.cannot(o, tool, kind))
+        take({**q, "quality": None})
+        return ""
+    if last.get("key") == c.geometry_key() and not failed and tool in (None, last["tool"], last["method"]) and kind in (None, last["kind"]):
+        return ""                                                     # 这个几何已经选过了，也没有划失败
+    o = C.options(c, tool, kind, why or "", failed)
+    a = ctx.ask(kind="mesher", title="用什么划网格？", options=o)
+    t = (a.get("text") or "").strip()
+    if a.get("ok"):
+        return f"用户在窗口里选了：{take(a.get('choice') or o['pick'])}。已经写进设置，就按这个划。" + (f"用户还说：{t}" if t else "")
+    raise Refused("mesher", "用户还没有选好用什么划网格，先不要划。" + (f"用户说：{t}\n先按用户说的办。" if t else "用 ask_user 问清楚用户想怎么做。"), t)
+
+
+def _leave_choice(ctx: Ctx, d) -> str:
+    """“每一步都等我确认”时，用哪个工具划网格只能由用户在窗口里选：AI 写在设置里的换回原来的。"""
+    m, old = d.get("mesh") if isinstance(d, dict) else None, ctx.case.raw().get("mesh")
+    if not ctx.step or not isinstance(m, dict) or d.get("physics") == "openfoam":
+        return ""
+    old, hit = old if isinstance(old, dict) else {}, False
+
+    def back(new, was, keys):
+        nonlocal hit
+        for k in keys:
+            if new.get(k) != was.get(k):
+                hit = True
+                new.pop(k, None)
+                if k in was:
+                    new[k] = was[k]
+    d["mesh"] = m = {**m}
+    back(m, old, ("mesher", "kind", "structured", "quads"))
+    if isinstance(m.get("bodies"), dict):
+        m["bodies"] = {n: {**v} if isinstance(v, dict) else v for n, v in m["bodies"].items()}
+        for n, v in m["bodies"].items():
+            if isinstance(v, dict):
+                back(v, (old.get("bodies") or {}).get(n) or {}, ("mesher",))
+        m["bodies"] = {n: v for n, v in m["bodies"].items() if v}
+        if not m["bodies"]:
+            m.pop("bodies")
+    if not m:
+        d.pop("mesh")
+    return "用哪个工具划网格、划哪种网格由用户在窗口里选，设置里写的没有采用。要推荐，就写在 mesh 工具的 tool、kind、why 里。" if hit else ""
+
+
 # ---------------------------------------------------------------- 各个工具
 def geometry(ctx: Ctx, code=None, edits=None, params=None):
     c = ctx.case
@@ -488,6 +700,7 @@ def geometry(ctx: Ctx, code=None, edits=None, params=None):
     st = c.status()
     if st["setup"] == "failed":
         t += "\n现有设置和新几何对不上，需要改：" + st["setup_error"]
+    t += then(ctx, "geometry")
     f, im = ctx.picture("几何", what="geometry")
     names = {x["name"] for x in (info["faces"] if info["dim"] == "3d" else info["edges"])}
     ui = {"line": f"{len(info['bodies'])} 个部件，{len(names)} 组{'面' if info['dim'] == '3d' else '边'}", "images": [im], "tab": "geometry", "changed": bool(prev)}
@@ -498,9 +711,10 @@ _draft: dict = {}                                                     # 没通�
 
 
 def setup(ctx: Ctx, settings=None, changes=None):
-    c = ctx.case
     if settings is None and changes is None:
         raise SimError("要给出 settings（完整设置）或 changes（要改的部分）")
+    said = need(ctx, "geometry")
+    c = ctx.case
     if settings is None:
         d, old = _draft.get(str(c.dir)), c.raw()
         if d and d[0] == old:
@@ -512,6 +726,7 @@ def setup(ctx: Ctx, settings=None, changes=None):
         settings = merge(settings, changes)
     if c.free and settings.get("physics") in ("openfoam", None) and builtins_set(settings) - free.KEYS:
         raise SimError("当前方案是自由算例，边界条件、材料、模型、格式都写在 算例/ 的 OpenFOAM 文件里，用 openfoam 工具的 set、edits、files 改，不用 setup")
+    said = "\n".join(filter(None, (said, _leave_choice(ctx, settings))))
     try:
         s = c.setup(settings)
     except SimError as e:
@@ -521,14 +736,17 @@ def setup(ctx: Ctx, settings=None, changes=None):
     ctx.emit("case")
     st = c.status()
     t = setup_text(s, c.info)
-    t += "\n网格" + ("不受影响" if st["mesh"] == "ok" else "需要划分" if st["mesh"] == "none" else "需要重新划分") + "。"
+    t += "\n网格" + ("不受影响" if st["mesh"] == "ok" else "需要划分" if st["mesh"] == "none" else "需要重新划分") + "。" + then(ctx, "setup") + (f"\n{said}" if said else "")
     if s["physics"] == "openfoam":
         return Out(f"自由算例的设置已保存：步骤 {'　→　'.join(s['steps'])}", ui={"line": s["app"] or "自由算例", "tab": "setup"})
     phys = {"flow": "流场", "heat": "传热", "structure": "结构", "fsi": "流固耦合"}[s["physics"]]
     return Out(t, ui={"line": f"{phys}，{'瞬态' if s['time'].get('end') else '稳态'}" if s["physics"] != "structure" else phys, "tab": "setup", "yaml": to_yaml(settings)})
 
 
-def mesh(ctx: Ctx):
+def mesh(ctx: Ctx, tool=None, kind=None, why=None, choice=None):
+    ctx.case.spec()                                                   # 设置有错就先说，不去问用户
+    said = need(ctx, "geometry", "setup")
+    said = "\n".join(filter(None, (said, choose(ctx, tool, kind, why, choice))))
     c = ctx.case
     s = c.spec()
     t0 = time.time()
@@ -554,22 +772,32 @@ def mesh(ctx: Ctx):
     ok = all(q.get("usable", True) for q in (w.get("quality") or {}).values())
     if not ok:
         t += "\n网格质量不合格，不能求解，要先改几何或网格设置。"
+    else:
+        t += then(ctx, "mesh")
+    t += f"\n{said}" if said else ""
     return ctx.see(Out(t, [f], {"line": f"{w['cells']:,} 个单元，{time.time() - t0:.0f} 秒", "images": [im], "tab": "mesh"}), "这是网格剖面图。说明物体周围和窄缝处的网格够不够细，有没有明显的坏区域。")
 
 
-def solve(ctx: Ctx):
+def solve(ctx: Ctx, choice=None):
+    ctx.case.spec()
+    said = need(ctx, "geometry", "setup")
     c = ctx.case
-    s = c.spec()
     if c.status()["mesh"] != "ok":
+        said += choose(ctx, choice=choice)
         ctx.say("先划网格")
         ctx.drop(c)
         c.mesh(ctx.say, ctx.job)
         ctx.emit("case")
+    said += need(ctx, "mesh")
+    s = c.spec()
     w = read_json(c.dir / "网格" / "info.json") or {}
     e = estimate(c)
-    no = ctx.approve(title="开始求解", cells=w.get("cells", 0), seconds=e, runs=1)
-    if no is not None:
-        return Out(no, ui={"line": "没有开始", "refused": True}, error=True)
+    if not (ctx.step and c.sure("solve")):
+        no = ctx.approve(title="按现在的设置开始计算", cells=w.get("cells", 0), seconds=e, runs=1)
+        if no is not None:
+            return Out(no, ui={"line": "没有开始", "refused": True}, error=True)
+        if ctx.step:
+            c.confirm("solve")
     t0 = time.time()
     ctx.drop(c)
     try:
@@ -587,6 +815,7 @@ def solve(ctx: Ctx):
         t += f"\n\n附图：{v['title']}。"
     except (SimError, IndexError) as e:
         t += f"\n\n（配图失败：{e}）"
+    t += f"\n{said}" if said else ""
     return ctx.see(Out(t, files, {"line": f"{q['key'][0]['label']} {q['key'][0]['text']} {q['key'][0]['unit']}，用时 {duration(time.time() - t0)}" if q["key"] else f"用时 {duration(time.time() - t0)}", "images": im, "keys": q["key"][:8], "warnings": q["warnings"], "tab": "result"}), f"这是仿真结果图：{im[0]['title'] if im else ''}。描述分布特点，指出不合理的地方。")
 
 
@@ -734,6 +963,10 @@ def _has(d, path):
 
 
 def study(ctx: Ctx, kind, name=None, values=None, runs=None, measure=None, title=None):
+    ctx.case.spec()
+    need(ctx, "geometry", "setup")
+    if ctx.case.status()["mesh"] != "ok":
+        choose(ctx)
     base = ctx.case
     s = base.spec()
     raw = base.raw()
@@ -1113,11 +1346,15 @@ def openfoam(ctx: Ctx, start=None, name=None, files=None, edits=None, set=None, 
         t.append(str(e))
     if new or steps is not None and not new:
         t.append(free.describe(c.dir, raw) if new else f"步骤：{'　→　'.join(raw['steps'])}")
+    if ok and (w := then(ctx, "setup").strip()):
+        t.append(w)
     app = free.main_solver(raw.get("steps") or [])[0]
     return Out("\n".join(t), ui={"line": (f"{app or '自由算例'}" + (f"，参照 {raw['tutorial'].rsplit('/', 1)[-1]}" if raw.get("tutorial") else "") if new else f"改了 {len(done)} 个文件" if done else "已更新") + ("" if ok else "，还没写完"), "tab": "setup"})
 
 
 def report(ctx: Ctx, title, conclusion, sections=None):
+    if ctx.case.status()["solve"] == "ok":
+        need(ctx, "result", summary=conclusion)
     c = ctx.case
     write_json(c.dir / "报告.json", {"title": title, "conclusion": conclusion, "sections": sections or []})
     ctx.say("生成报告")
@@ -1149,15 +1386,14 @@ def call(ctx: Ctx, name: str, args) -> Out:
         o = f(ctx, **coerce(name, args))
     except runtime.Stopped:
         raise
+    except Refused as e:
+        o = Out(str(e), ui={"line": f"你要改{STEP.get(e.step, '网格的划法')}" + (f"：{e.said[:60]}" if e.said else ""), "refused": True})
     except SimError as e:
         o = Out(str(e), error=True)
     except Exception as e:
         import traceback
-        log = config.DATA / ".日志" / "工具错误.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8") as h:
-            h.write(f"\n{time.strftime('%F %T')} {name} {json.dumps(args, ensure_ascii=False, default=str)[:2000]}\n{traceback.format_exc()}")
-        o = Out(f"平台内部出错：{type(e).__name__}：{str(e)[:500]}", error=True)
+        config.log_error("工具错误.log", f"{name} {json.dumps(args, ensure_ascii=False, default=str)[:2000]}\n{traceback.format_exc()}")
+        o = Out(config.full(e) or f"平台内部出错：{type(e).__name__}：{str(e)[:500]}", error=True)
     if len(o.text) > LONG:                                            # 太长的只给头尾，全文留在文件里
         d = ctx.case.dir / "分析"
         d.mkdir(parents=True, exist_ok=True)

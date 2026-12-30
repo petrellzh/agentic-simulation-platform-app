@@ -6,6 +6,7 @@ import { Btn, Guard, Icon, Light, Menu, Modal, Spin, Toast } from "./bits.jsx";
 import Chat, { Composer } from "./Chat.jsx";
 import Work from "./Work.jsx";
 import Settings, { Logo, Welcome } from "./Settings.jsx";
+import Mesher from "./Mesher.jsx";
 
 export default function App() {
   const app = useS((s) => s.app), dead = useS((s) => s.dead), pid = useS((s) => s.pid), side = useS((s) => s.ui.side), d = useS((s) => s.dialog), online = useS((s) => s.online), name = useS((s) => s.p?.name), first = useS((s) => s.wizard);
@@ -19,6 +20,7 @@ export default function App() {
       <div className="body">{pid ? <><Guard on={pid}><Chat /></Guard><Split /><Work /></> : <Home />}</div></div>
     {d?.kind === "settings" && <Settings key={d.page} page={d.page} onClose={close} />}
     {d?.kind === "export" && <Export onClose={close} />}
+    {d?.kind === "mesher" && pid && <Mesher key={pid + (d.what || "")} what={d.what} onClose={close} />}
     {d?.kind === "delete" && <Modal title="删除项目" onClose={close} foot={<><Btn onClick={close}>取消</Btn><Btn danger onClick={guard(async () => { close(); await del(of(d.p.id)); if (pid === d.p.id) open(null); })}>删除</Btn></>}><p>“{d.p.name}”会移到{OS.bin}，需要时可以从那里放回来。</p></Modal>}
     <Toast /><Light /></div>;
 }

@@ -7,7 +7,7 @@ import { Btn, Chart, CopyBtn, Icon, Md, Menu, Spin, Table, dur, size } from "./b
 import { Code } from "./Editor.jsx";
 
 export const TOOL = {
-  geometry: ["建立几何", Box], setup: ["仿真设置", SlidersHorizontal], mesh: ["划分网格", Grid3x3], solve: ["求解", Play], results: ["读取结果", LineChart], look: ["查看", Eye], python: ["分析数据", Code2], study: ["对比计算", Layers],
+  geometry: ["建立几何", Box], confirm: ["请你确认", Check], setup: ["仿真设置", SlidersHorizontal], mesh: ["划分网格", Grid3x3], solve: ["求解", Play], results: ["读取结果", LineChart], look: ["查看", Eye], python: ["分析数据", Code2], study: ["对比计算", Layers],
   new_case: ["新建方案", GitBranch], use_case: ["切换方案", GitBranch], files: ["查看文件", FolderSearch], tutorial: ["查阅官方算例", Search], report: ["生成报告", FileText], ask_user: ["提问", CircleHelp], read_guide: ["查阅说明", BookOpen],
 };
 const IDEAS = ["直径 10 cm 的圆柱在 Re=100 的来流里，阻力系数多大？看看涡街", "芯片 20×20 mm 发热 30 W，配一个 9 片翅片的铝散热器，风速 3 m/s，芯片会到多少度？", "长 200 mm、10×20 mm 的钢悬臂梁，端部受 500 N，最大应力和变形多大？", "NACA0012 翼型，风速 30 m/s，画出 0 到 12 度攻角的升力曲线"];
@@ -133,25 +133,29 @@ export function Progress({ d }) {
   return <div className="prog"><div className="bar"><i style={{ width: `${Math.min(100 * (d.progress || 0), 100)}%` }} /></div><div className="prog-line num"><span>{Math.round(100 * (d.progress || 0))}%</span><span>已用 {dur(d.elapsed) || "0 秒"}</span>{left != null && d.progress < 0.995 && <span>最多还要约 {dur(left)}</span>}<span className="grow" /><button className="link" onClick={() => set({ tab: "solve" })}>看收敛曲线</button></div></div>;
 }
 
-function Approve({ q }) {
-  const [t, setT] = useState("");
-  return <div className="ask"><b>可以开始计算吗？</b><p>{q.title}</p><p className="mute sm num">{[q.cells ? `${q.cells.toLocaleString()} 个单元` : "", q.runs > 1 ? `${q.runs} 次计算` : "", q.about ? `大约 ${q.about}` : ""].filter(Boolean).join("，")}</p>
-    <div className="ask-row"><Btn main small icon={Play} onClick={() => answer(true)}>开始计算</Btn><Btn small onClick={() => answer(false, t)}>{t.trim() ? "按这个改" : "先不算"}</Btn></div>
-    <input value={t} placeholder="想改什么可以写在这里，比如：先用粗网格" onChange={(e) => setT(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && t.trim() && answer(false, t)} /></div>;
+const HINT = { geometry: "哪里不对写在这里，比如：高度改成 30 mm", setup: "哪里不对写在这里，比如：入口速度改成 2 m/s", mesh: "哪里不满意写在这里，比如：圆柱附近再细一点", result: "还想看什么、改什么，写在这里", mesher: "想先改几何或设置，写在这里", solve: "想改什么可以写在这里，比如：先用粗网格" };
+function Approve({ q }) {                                              // 每做完一步停下来，等用户确认；划网格前是选工具的窗口；开始计算前是计算量
+  const [t, setT] = useState(""), el = useRef(), k = q.kind || "solve", calc = k === "solve";
+  const amount = [q.cells ? `${q.cells.toLocaleString()} 个单元` : "", q.runs > 1 ? `${q.runs} 次计算` : "", q.about ? `计算大约要 ${q.about}` : ""].filter(Boolean).join("，");
+  return <div className="ask"><b>{calc ? "可以开始计算吗？" : q.title}</b>{calc && <p>{q.title}</p>}{q.summary && <Md text={q.summary} />}
+    {q.facts?.length > 0 && <dl className="facts">{q.facts.map(([n, v], i) => <div key={i} className={n === "这次改了" ? "new" : undefined}><dt>{n}</dt><dd>{v}</dd></div>)}</dl>}
+    {amount && <p className="mute sm num">{amount}</p>}
+    <div className="ask-row">{k === "mesher" ? <Btn main small icon={Grid3x3} onClick={() => set({ dialog: { kind: "mesher" } })}>选工具和网格类型</Btn> : <Btn main small icon={calc ? Play : Check} onClick={() => answer(true, t)}>{q.next || "开始计算"}</Btn>}<Btn small onClick={() => (t.trim() || calc || k === "mesher" ? answer(false, t) : el.current?.focus())}>{t.trim() ? "按这个改" : calc ? "先不算" : k === "mesher" ? "先不划" : "要改"}</Btn></div>
+    <input ref={el} value={t} placeholder={HINT[k]} onChange={(e) => setT(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && t.trim() && answer(false, t)} /></div>;
 }
 function Ask({ q, id }) {
   const done = useS((s) => { const i = s.msgs.findIndex((m) => m?.role === "tool" && m.results.some((r) => r.id === id)); return s.msgs.slice(i + 1).some((m) => m?.role === "user"); });
   return <div className={"ask" + (done ? " done" : "")}><b>{q.question}</b>{q.options?.length > 0 && <div className="opts">{q.options.map((o) => <button key={o} disabled={done} onClick={() => send(o)}>{o}</button>)}</div>}{!done && <p className="mute sm">也可以在下面直接输入回答</p>}</div>;
 }
 
-const MODES = [["smart", "大计算先问我", "预计超过 10 分钟的计算，开始前先问一声"], ["auto", "全自动", "中间不停下来问，一直做到出结果"], ["confirm", "每次求解都问我", "每次开始求解前都先问"]];
+export const MODES = [["step", "每一步都等我确认", "几何、设置、网格每做完一步都停下来，你说没问题再往下做；用什么划网格由你选"], ["big", "大计算先问我", "中间不停，预计超过 10 分钟的计算开始前先问一声"], ["auto", "全自动", "中间不停下来问，一直做到出结果"]];
 let refused = false;                                                  // 上一次用麦克风被系统拒绝
 function Listen({ onDone, onSend, onCancel, level }) {                 // 录音时换掉发送那一行：音量、时间、取消、完成
   const [t, setT] = useState(0), bars = useRef(Array(64).fill(0)), loud = useRef(0); useEffect(() => { const t0 = Date.now(), h = setInterval(() => { bars.current = [...bars.current.slice(1), level.current]; loud.current += level.current > 0.01; setT((Date.now() - t0) / 1000); }, 90); return () => clearInterval(h); }, []);
   return <div className="composer-row listen"><Icon icon={X} title="取消（Esc）" onClick={onCancel} />{t > 4 && loud.current < 5 ? <span className="grow mute sm">没有听到声音，看看麦克风是不是静音了</span> : <div className="wave" aria-label="正在听">{bars.current.map((x, i) => <i key={i} style={{ height: `${3 + 17 * x}px` }} />)}</div>}<span className="mute sm num">{Math.floor(t / 60)}:{String(Math.floor(t % 60)).padStart(2, "0")}</span><Icon icon={Check} title="说完了，先看看再发（回车）" onClick={onDone} /><button className="send" title="说完了，直接发送" aria-label="直接发送" onClick={onSend}><ArrowUp size={17} strokeWidth={2.4} /></button></div>;
 }
 export function Composer({ big }) {
-  const pid = useS((s) => s.pid) || "", v = useS((s) => s.drafts[s.pid || ""] || ""), sel = useS((s) => s.sel), files = useS((s) => s.files[s.pid || ""]) || [], busy = useS((s) => s.agent.busy || s.running), up = useS((s) => s.uploading), mode = useS((s) => s.p?.mode || s.settings?.mode || "smart"), llm = useS((s) => s.settings?.llm), queue = useS((s) => s.agent.queue);
+  const pid = useS((s) => s.pid) || "", v = useS((s) => s.drafts[s.pid || ""] || ""), sel = useS((s) => s.sel), files = useS((s) => s.files[s.pid || ""]) || [], busy = useS((s) => s.agent.busy || s.running), up = useS((s) => s.uploading), mode = useS((s) => s.p?.mode || s.settings?.mode || "step"), wait = useS((s) => !!s.agent.pending), llm = useS((s) => s.settings?.llm), queue = useS((s) => s.agent.queue);
   const el = useRef(), put = (t) => set({ drafts: { ...useS.getState().drafts, [pid]: t } });
   useLayoutEffect(() => { const e = el.current; if (!e) return; e.style.height = "0"; e.style.height = Math.min(e.scrollHeight, 220) + "px"; }, [v]);
   const go = async () => { const t = v; if (!t.trim() && !files.length) return; put(""); if (!(await send(t))) put(t); };
@@ -168,7 +172,7 @@ export function Composer({ big }) {
   return <div className={"composer" + (big ? " big" : "")}>
     {queue?.length > 0 && <div className="queue">{queue.map((q, i) => <p key={i}>等这一步做完就处理：{q}</p>)}</div>}
     {(files.length > 0 || up || sel.size > 0) && <div className="chips">{[...sel].map((n) => <span key={"p" + n} className="chip" title="选中的面，会和这句话一起告诉 AI"><MousePointer2 size={12} />{n}<button aria-label="取消选中" onClick={() => set({ sel: new Set([...sel].filter((x) => x !== n)) })}><X size={12} /></button></span>)}{files.map((f) => <span key={f.name} className="chip"><Paperclip size={12} />{f.name}<i>{size(f.size)}</i><button aria-label="移除" onClick={() => dropFile(f.name)}><X size={12} /></button></span>)}{up && <span className="chip"><Spin />正在导入</span>}</div>}
-    <textarea ref={el} rows={1} value={v} readOnly={!!rec} placeholder={rec ? "请说话，边说边出字" : busy ? "可以随时补充，下一步之前会看到" : "说说要仿真什么，或者要怎么改"} onChange={(e) => put(e.target.value)} onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); addFiles(f.map((x, i) => (x.name && x.name !== "image.png" ? x : new File([x], `粘贴图片_${Date.now() % 1e6}${i || ""}.png`, { type: x.type })))); } }}
+    <textarea ref={el} rows={1} value={v} readOnly={!!rec} placeholder={rec ? "请说话，边说边出字" : wait ? "没问题就说“可以”，要改就直接说" : busy ? "可以随时补充，下一步之前会看到" : "说说要仿真什么，或者要怎么改"} onChange={(e) => put(e.target.value)} onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); addFiles(f.map((x, i) => (x.name && x.name !== "image.png" ? x : new File([x], `粘贴图片_${Date.now() % 1e6}${i || ""}.png`, { type: x.type })))); } }}
       onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); go(); } }} />
     {rec === "on" ? <Listen level={level} onDone={() => said(false)} onSend={() => said(true)} onCancel={hush} /> : rec === "end" ? <div className="composer-row listen"><Spin /><span className="mute sm">正在识别最后一句</span></div> : <div className="composer-row">
       <Icon icon={Paperclip} title="导入几何、图片或数据文件" onClick={importFiles} />

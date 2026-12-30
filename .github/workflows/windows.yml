@@ -92,8 +92,16 @@ jobs:
         run: |
           $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"
           & "$r\python\python.exe" tests/features.py
+      - name: 扫描划网格软件，用 ICEM CFD 的测试替身走一遍划网格和计算
+        if: always() && env.HOME2 != ''
+        run: |
+          python -m pip install -q numpy pyyaml
+          if ($LASTEXITCODE) { exit 1 }
+          $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"; $env:SIM_DATA = "$env:HOME2\划网格 数据"
+          & "$r\python\python.exe" tests/icem/windows.py (Get-Command python).Source
       - name: 打开窗口，跑示例
         if: always() && env.HOME2 != ''
+        env: { ICEM: elbow }                       # 弯管这个示例在弹出的窗口里选 ICEM CFD，用的是上一步留下的替身
         run: node tests/installed.mjs "$env:HOME2\智能体 软件\AgenticSimulationPlatform.exe" shots elbow bracket heatsink flap
       - name: 系统记录的程序崩溃
         if: always()

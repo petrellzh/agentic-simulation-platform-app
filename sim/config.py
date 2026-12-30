@@ -1,6 +1,7 @@
 """路径、设置和工具函数。所有文件位置都从这里取。"""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import platform
@@ -82,6 +83,28 @@ def remove(p: Path):
             time.sleep(0.05)
     elif p.exists() or p.is_symlink():
         _patient(os.unlink, p)
+
+
+def full(e=None, where=None) -> str:
+    """磁盘满了时给用户看的说明；不是这个原因就返回空。e 是出的错，不给就看剩余空间。"""
+    try:
+        d = shutil.disk_usage(where or DATA)
+    except OSError:
+        return ""
+    if getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112) or e is None and d.free < min(5e7, 0.01 * d.total):
+        return "磁盘满了" + (f"（只剩 {d.free / 1e6:.0f} MB）" if d.free < 1e9 else "") + "，文件写不进去。清理出一些空间，或者删掉不用的项目，再接着做"
+    return ""
+
+
+def log_error(name: str, text: str):
+    """把程序内部的错误记进日志。日志写不进去也不能再出错，否则用户连出了什么错都看不到。"""
+    try:
+        f = DATA / ".日志" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "a", encoding="utf-8") as h:
+            h.write(f"\n{time.strftime('%F %T')} {text}\n")
+    except OSError:
+        pass
 
 
 def npz(p: Path):

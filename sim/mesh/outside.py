@@ -27,7 +27,9 @@ from . import trace
 LOG = "progress.txt"
 STAY = 20                                                             # 做完（或者报告没有做成）以后过这么多秒还没有退出，就替它关掉
 SLOW = 90                                                             # 一步做了这么多秒还没有动静，提醒一下
-GRACE = 40                                                            # 启动程序不声不响地先退出时，等软件自己露面，最多等这么多秒
+WAIT, QUIET = 60, 240                                                 # 启动以后脚本一行都没有执行：过 WAIT 秒提醒一下；窗口开着的，过 QUIET 秒关掉它，改在后台做
+LOST = re.compile(r"fail|error|den(y|ied)|can(no|')t|could ?n[o']t|unable|unavailable|not (available|found|respon)|expire|exceed|reached|refus|missing|invalid|is down|no (such|valid|licen)", re.I)
+GRACE = 40                                                            # 启动程序不声不响地先退出时，等软件自己露面，等到启动以后这么多秒
 
 
 def window() -> bool:
@@ -158,18 +160,22 @@ def run(p, start, work: Path, here: str, env, say, job, name, steps, row, show=N
                     at["told"].add("shut")
                     at["pid"] and alive(at["pid"]) and stop(at["pid"])
                     job.proc and runtime.kill_tree(job.proc)
-            elif not rows and idle > 60:
-                tell("start", f"{name}：{soft} 启动得比平时久，可能在等许可证。可以再等等，也可以停止，先单独打开一次 {soft} 看看能不能用")
+            elif not rows and show and retry and idle > QUIET:
+                if "quiet" not in at["told"]:
+                    at["told"].add("quiet")
+                    job.proc and runtime.kill_tree(job.proc)
+            elif not rows and idle > WAIT:
+                tell("start", f"{name}：{soft} 启动得比平时久，可能在等许可证。" + ("可以再等等；要是它的窗口已经开着，里面却一直没有动，就把那个窗口关掉，平台会改在后台做" if show else f"可以再等等，也可以停止，先单独打开一次 {soft} 看看能不能用"))
             elif rows and show and idle > SLOW:
                 tell(at["step"], f"{name}：{soft} 在“{steps.get(at['step'], at['step'])}”这一步做得比较久。它的窗口里弹出了提问，就在那里点确认；弹出的是报错，就把它的窗口关掉，平台会改在后台从头再做一遍；都没有就再等等")
     say(f"{name}：启动 {soft} {p['version']}" + ("，它的窗口会自己打开" if show else "，在后台做，不打开窗口"))
     row(["OPEN", "1" if show else "0"])
     t = threading.Thread(target=watch, daemon=True)
     t.start()
+    t0 = time.monotonic()
     try:
         code, out = runtime.stream(start(show), Path(here), {**env, "SIM_WINDOW": "1" if show else "0"}, work / "program.log", job=job)
-        t0 = time.monotonic()
-        while code == 0 and not out.strip() and not at["pid"] and "DONE" not in look() and time.monotonic() - t0 < GRACE:      # 启动程序先退出了，软件可能还在打开
+        while code == 0 and not LOST.search(out) and not at["pid"] and "DONE" not in look() and time.monotonic() - t0 < GRACE:      # 启动程序先退出了，软件可能还在打开
             job.check()
             time.sleep(0.3)
         while at["pid"] and alive(at["pid"]) and not {"DONE"} & set(look()):      # 启动程序先退出了，软件还在做
@@ -188,7 +194,7 @@ def run(p, start, work: Path, here: str, env, say, job, name, steps, row, show=N
     if t := config.full(where=work):
         raise SimError(f"{soft} 没有划完：{t}")
     bad = next((r for r in rows if r.startswith("FAILED ")), "")
-    if unlicensed(out, bad, rows, code):
+    if unlicensed(out, bad, rows, code, "quiet" in at["told"]):
         raise SimError(f"{soft} 没有拿到许可证（license）。请先单独打开一次 {soft}，确认它能正常使用，再回来划网格。\n" + last(out or bad))
     w, where = bad.split(" ", 2), steps.get(at["step"], at["step"])
     # 是用户自己把窗口关掉的。提醒过“做得比较久”以后才关的不算：多半是它报了错停在那里
@@ -199,7 +205,7 @@ def run(p, start, work: Path, here: str, env, say, job, name, steps, row, show=N
             row(["AGAIN", f"开着窗口时这一步没有做成，改在后台从头再做一遍。{w[2][:200] if len(w) > 2 else last(out, 1)[:200]}"])
             clear(work, had)
         else:
-            say(f"{name}：{soft} 的窗口没有打开成功，改在后台做")
+            say(f"{name}：{soft} 的窗口" + ("开着，脚本却一直没有开始做，改在后台做" if "quiet" in at["told"] else "没有打开成功，改在后台做"))
         return run(p, start, work, here, env, say, job, name, steps, row, False)
     if bad:
         raise SimError(f"{soft} 在“{steps.get(w[1], w[1])}”这一步停下了：{w[2][:400] if len(w) > 2 else ''}\n完整记录在 {work}")
@@ -210,13 +216,13 @@ def run(p, start, work: Path, here: str, env, say, job, name, steps, row, show=N
     raise SimError(f"{soft} 在“{where}”这一步中途退出了（退出码 {code}）。\n" + last(out))
 
 
-def unlicensed(out, bad, rows, code) -> bool:
-    """是不是没有拿到许可证。有的软件启动时会顺便报一句许可证的信息，那不算。"""
+def unlicensed(out, bad, rows, code, quiet=False) -> bool:
+    """是不是没有拿到许可证。有的软件启动时会顺便报一句许可证的信息，那不算。quiet：窗口开着，脚本却没有开始做，平台把它关了。"""
     told = [x for x in [*out.splitlines(), bad] if re.search(r"licen[sc]e", x, re.I)]
-    if not rows:                                                      # 脚本一行都没有执行，日志里又提到了许可证
+    if not rows and not quiet:                                        # 脚本一行都没有执行，日志里又提到了许可证
         return bool(told)
     early = not any(r.startswith("AT ") and r != "AT start" for r in rows)
-    lost = any(re.search(r"fail|error|den(y|ied)|can(no|')t|could ?n[o']t|unable|unavailable|not (available|found|respon)|expire|exceed|reached|refus|missing|invalid|is down|no (such|valid|licen)", x, re.I) for x in told)
+    lost = any(LOST.search(x) for x in told)
     return lost and (bool(bad) or early or code != 0)
 
 

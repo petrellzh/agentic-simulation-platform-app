@@ -3,6 +3,7 @@
   软件自带的python tests/outside.py
 """
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -40,7 +41,7 @@ for x in sys.argv[1].split("|")[0 if show else -1].split(";"):
 STEPS, bad = {"start": "启动", "geometry": "读入几何", "mesh": "生成网格"}, []
 GOOD = "AT start; PID x; AT geometry; AT mesh; DONE"
 TOP = Path(tempfile.mkdtemp(prefix="划网格 测试 "))
-outside.window, outside.STAY, outside.SLOW, outside.GRACE = (lambda: True), 1.5, 1.5, 3
+outside.window, outside.STAY, outside.SLOW, outside.GRACE, outside.WAIT, outside.QUIET = (lambda: True), 1.5, 1.5, 2, 1, 3
 
 
 def check(ok, what):
@@ -83,7 +84,7 @@ def again(what, plan, note=""):
 def fails(what, plan, *words, once=True, **k):
     """应该停下来说清楚，不再做一遍。"""
     err, said, S, t, _ = go(what, plan, **k)
-    check(bool(err) and all(w in err for w in words) and once != any("后台" in x for x in said), f"{what}：{(err or '没有报错').splitlines()[0]}（{t:.0f} 秒）")
+    check(bool(err) and all(w in err for w in words) and once != any("改在后台" in x and "就把" not in x for x in said), f"{what}：{(err or '没有报错').splitlines()[0]}（{t:.0f} 秒）")
 
 
 def main():
@@ -91,6 +92,11 @@ def main():
     check(not err and [s["state"] for s in S] == ["done"] * 3 and len({s["run"] for s in S}) == 1, f"正常做完，{len(S)} 步")
     err, said, S, t, _ = go("打不开窗口", "!say cannot open display; !exit 1 | " + GOOD)
     check(not err and any("没有打开成功" in x for x in said) and [s["state"] for s in S] == ["done"] * 3, "窗口没有打开：改在后台做完，时间轴上只有一遍")
+    for what, plan in (("窗口开着，脚本一直没有开始做", "!say license checked out; !sleep 60"), ("启动程序打印了一句就退出，软件没有露面", "!say starting; !exit 0"), ("脚本没有开始做，用户把窗口关掉", "!sleep 1.5; !exit 0")):
+        err, said, S, t, _ = go(what, f"{plan} | {GOOD}")
+        ok = not err and any("改在后台做" in x and "就把" not in x for x in said) and [s["state"] for s in S] == ["done"] * 3
+        check(ok, f"{what}：改在后台做完（{t:.0f} 秒）" + ("" if ok else f" {err} {said} {[(s['title'], s['state']) for s in S]}"))
+    fails("窗口里停在许可证的报错上", f"!say ERROR: no license available; !sleep 60 | {GOOD}", "许可证")
     again("报告有一步没做成", f"AT start; PID x; AT geometry; !file half.msh; FAILED geometry bad argument; !exit 0 | {GOOD}", "bad argument")
     again("没做成以后停在那里不退出", f"AT start; PID x; AT mesh; FAILED mesh stuck; !sleep 60 | {GOOD}", "stuck")
     again("崩溃", f"AT start; PID x; AT mesh; !crash | {GOOD}")
@@ -111,6 +117,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        shutil.rmtree(TOP, ignore_errors=True)
     print("没通过的：", len(bad), *bad, sep="\n  ")
     sys.exit(bool(bad))

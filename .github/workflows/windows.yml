@@ -87,6 +87,11 @@ jobs:
         run: |
           $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"
           & "$r\python\python.exe" tests/imports.py
+      - name: 并行程序自己断开时，重来或者说清楚
+        if: always() && env.HOME2 != ''
+        run: |
+          $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"
+          & "$r\python\python.exe" tests/mpi.py
       - name: 每种网格方法、修补、语音、官方算例
         if: always() && env.HOME2 != ''
         run: |
@@ -95,7 +100,7 @@ jobs:
       - name: 扫描划网格软件，用 ICEM CFD 的测试替身走一遍划网格和计算
         if: always() && env.HOME2 != ''
         run: |
-          python -m pip install -q numpy pyyaml
+          python -m pip install -q numpy pyyaml scipy
           if ($LASTEXITCODE) { exit 1 }
           $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"; $env:SIM_DATA = "$env:HOME2\划网格 数据"
           & "$r\python\python.exe" tests/icem/windows.py (Get-Command python).Source

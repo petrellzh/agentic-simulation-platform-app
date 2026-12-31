@@ -50,7 +50,7 @@ def scan():
             os.environ.pop(k)
     check(not any(x["found"] for x in find.scan(True)), "没有装的时候，三款都显示没有找到")
     disk = Path(os.environ.get("SystemDrive", "C:") + "\\")
-    a = fake(str(disk / "软件 备份" / "LMM"), "v221")                    # 用户自己起名的文件夹
+    a = fake(str(disk / "软件 备份" / "工程软件"), "v221")                    # 用户自己起名的文件夹
     x = seen()
     check(x["usable"] and Path(x["root"]) == a and x["version"] == "2022 R1", "在自己起名的文件夹里也能找到")
     b = fake(str(disk / "zz1" / "zz2" / "zz3" / "zz4" / "zz5"), "v232")     # 太深，靠注册表
@@ -116,7 +116,7 @@ def route():
     finally:
         os.environ.pop("EMU_WAIT")
     # 圆管层流：两种网格都导进 OpenFOAM 算，和泊肃叶公式比。这时用装在中文文件夹里的那一份
-    far = fake(str(Path(os.environ.get("SystemDrive", "C:") + "\\") / "软件 备份" / "LMM"), "v221")
+    far = fake(str(Path(os.environ.get("SystemDrive", "C:") + "\\") / "软件 备份" / "工程软件"), "v221")
     config.save_settings(meshers={"icem": str(far)})
     check(Path(seen()["root"]) == far, "指定位置以后用指定的那一份，路径里有中文和空格")
     for kind in ("structured", "unstructured"):

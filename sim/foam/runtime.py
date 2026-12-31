@@ -376,10 +376,38 @@ def run(args, case: Path, log=None, np=1, on_line=None, job=None, timeout=None, 
     if not env["FOAM_SIGFPE"]:
         env.pop("FOAM_SIGFPE")
     log = case / sub / f"log.{Path(args[0]).name}" if log is None else log
-    code, tail = stream(fo.argv(args, np, cwd), Path(cwd), env, log, on_line, job, timeout)
+    for left in (2, 1, 0):
+        code, tail = stream(fo.argv(args, np, cwd), Path(cwd), env, log, on_line, job, timeout)
+        if not code or np == 1 or fo.kind != "windows" or not (how := broken(tail)):
+            break
+        if how == "算完":
+            code = 0
+        if how != "没开始" or not left:
+            break
+        orphans(args[0])
+        time.sleep(2)
     if check and code:
         raise SimError(explain(args[0], tail, code))
     return code, tail
+
+
+def broken(tail) -> str:
+    """Windows 的并行程序（MS-MPI）偶尔自己断开，和计算无关。断在哪里：没开始（求解程序一个字都没有输出，可以重来）、算完（只是收尾时断了）、中途；不是这种情况返回空。"""
+    if not re.search(r"^(ERROR|Aborting): .*(error 17\d\d\b|tear down the job tree|smpd)", tail, re.M):
+        return ""
+    if "Finalising parallel run" in tail:
+        return "算完"
+    return "没开始" if not re.search(r"OpenFOAM|Exec +:|^Time = |ExecutionTime", tail, re.M) and len(tail.splitlines()) < 30 else "中途"
+
+
+def orphans(app):
+    """MS-MPI 断开以后，可能留下没有人管的求解进程，再启动之前先关掉。只关父进程已经不在的，别的项目正在算的不动。"""
+    name = Path(str(app)).name.removesuffix(".exe") + ".exe"
+    cmd = f"$p=Get-CimInstance Win32_Process; $live=@{{}}; $p|%{{$live[$_.ProcessId]=1}}; $p|?{{$_.Name -eq '{name}' -and -not $live[$_.ParentProcessId]}}|%{{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}}"
+    try:
+        _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def explain(app, tail, code):
@@ -396,6 +424,8 @@ def explain(app, tail, code):
         return f"并行启动失败：{tail[-500:]}"
     if "bad_alloc" in tail:
         return f"{app} 的内存不够（这台电脑共 {config.memory():.0f} GB）。把网格放粗、缩小计算范围，或者先关掉别的占内存的程序再试"
+    if broken(tail):
+        return f"{app} 没有算下去：Windows 的并行程序（MS-MPI）断开了，和这个算例的设置无关。再算一次；还是这样，就把“使用核数”改成 1，或者重新启动电脑"
     if why := crash(code):
         return f"{app} {why}"
     last = [x for x in tail.splitlines() if x.strip()][-8:]

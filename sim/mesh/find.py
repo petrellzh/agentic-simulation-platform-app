@@ -55,8 +55,8 @@ def numeca_exe(root: Path):
 
 
 def _env() -> dict:
-    """环境变量。Windows 上再读一遍注册表：软件装好以后没有重新登录时，进程里的环境变量是旧的。"""
-    env = dict(os.environ)
+    """环境变量。Windows 上再读一遍注册表：软件装好以后没有重新登录时，进程里的环境变量是旧的。Windows 的变量名不分大小写，这里统一成大写。"""
+    env = {k.upper() if WIN else k: v for k, v in os.environ.items()}
     if WIN:
         import winreg
         for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (winreg.HKEY_CURRENT_USER, "Environment")):
@@ -65,7 +65,7 @@ def _env() -> dict:
                     for i in range(winreg.QueryInfoKey(k)[1]):
                         n, v, _ = winreg.EnumValue(k, i)
                         if isinstance(v, str):
-                            env.setdefault(n, os.path.expandvars(v))
+                            env.setdefault(n.upper(), os.path.expandvars(v))
             except OSError:
                 pass
     return env
@@ -105,7 +105,7 @@ def _from_registry():
 
 def _from_menu(env):
     """开始菜单的快捷方式里写着程序的完整路径。装在少见的文件夹里时靠它。"""
-    for base in (env.get("ProgramData"), env.get("APPDATA")):
+    for base in (env.get("PROGRAMDATA"), env.get("APPDATA")):
         if not base:
             continue
         for p in (Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs").rglob("*.lnk"):
@@ -148,7 +148,7 @@ def _from_disks(limit=6.0):
     for p in fixed:
         if p.is_dir():
             yield p
-    if WIN:                                                           # 用户自己起名的文件夹，如 D:\软件\ANSYS Inc、E:\Program files\LMM\ANSYS Inc2021R1
+    if WIN:                                                           # 用户自己起名的文件夹，如 D:\软件\ANSYS Inc、E:\Program files\仿真\ANSYS Inc2021R1
         level = drives()
         for _ in range(3):
             nxt = []

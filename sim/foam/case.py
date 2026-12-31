@@ -432,9 +432,17 @@ def grade(case, name):
     return fix(ortho(case, name))
 
 
+STEEP = "limited corrected 0.33"
+
+
 def fix(m):
     """按最大非正交角选修正方式。"""
-    return (0, "corrected") if m < 50 else (1, "limited corrected 0.5") if m < 70 else (2, "limited corrected 0.33")
+    return (0, "corrected") if m < 50 else (1, "limited corrected 0.5") if m < 70 else (2, STEEP)
+
+
+def corrected(case, info) -> str:
+    """流体网格用的修正方式，取最歪的那个部件。界面上显示用。"""
+    return fix(max((ortho(case, b["name"]) for b in (info or {}).get("bodies") or [] if b["kind"] == "fluid"), default=0))[1]
 
 
 def methods(spec, comp=None, corr="corrected", yes=None) -> dict:
@@ -455,6 +463,7 @@ def methods(spec, comp=None, corr="corrected", yes=None) -> dict:
     if n.get("solver") == "density":
         return {"solver": "density", "flux": n["flux"], "convection": n.get("convection") or ("upwind" if first else "vanLeer"), "turbulence_convection": n.get("turbulence_convection") or ("upwind" if first else "limitedLinear"),
                 "gradient": n.get("gradient") or "gauss", "limiter": n.get("limiter") or ("cell" if on else "none"), "normal": n.get("normal") or corr, "time_scheme": "Euler" if tr else "localEuler"}
+    # 网格很歪时压力要松弛：非正交修正是显式的，压力一步到位会来回晃，停不下来，甚至发散
     out = {"solver": "pressure", "convection": n.get("convection") or ("upwind" if first else "linear" if dns else "LUST" if les else "linearUpwind"),
            "turbulence_convection": n.get("turbulence_convection") or ("upwind" if first or rsm else "limitedLinear"),
            "energy_convection": n.get("energy_convection") or ("upwind" if first else "linear" if dns and not comp else "limitedLinear"),
@@ -462,7 +471,7 @@ def methods(spec, comp=None, corr="corrected", yes=None) -> dict:
            "time_scheme": n.get("time_scheme") or ("steadyState" if not tr else "Euler" if first or comp and not dns else "backward"),
            "algorithm": ("piso" if outer == 1 else "pimple") if tr else "simple" if simple else "simplec", "outer": outer,
            "correctors": int(n.get("correctors", 2 if outer > 1 else 3)) if tr else None,
-           "relax": {"p": r.get("p", 1.0 if tr or not simple else 0.3), "u": u, "turbulence": r.get("turbulence", u if tr else min(u, 0.3 if soft else 0.5 if rsm else 0.7)), "energy": r.get("energy", u if tr else min(u, 0.7)), **({"rho": r.get("rho", 0.8 if tr else 0.1)} if comp else {})}}
+           "relax": {"p": r.get("p", 0.3 if corr == STEEP or simple and not tr else 1.0), "u": u, "turbulence": r.get("turbulence", u if tr else min(u, 0.3 if soft else 0.5 if rsm else 0.7)), "energy": r.get("energy", u if tr else min(u, 0.7)), **({"rho": r.get("rho", 0.8 if tr else 0.1)} if comp else {})}}
     return out
 
 
@@ -699,7 +708,7 @@ def _flow(case, fc, info, spec, regs):
         ctl = control(app, spec, tr, functions(regs, spec, info, mode, tr), _dt0(R, case, spec, U + c))
         ctl.update(maxCo=min(spec["_co"] or (0.2 if tr else 0.4), 0.5), **({"maxDeltaT": 1e10} if not tr else {}))
     else:
-        sch, sol, ctl = schemes(spec, corr, comp, tr, T), solution(spec, app, nc, T, ref, pref if comp else 0.0, comp, tr), control(app, spec, tr, functions(regs, spec, info, mode, tr), _dt0(R, case, spec, U))
+        sch, sol, ctl = schemes(spec, corr, comp, tr, T), solution(spec, app, nc, corr, T, ref, pref if comp else 0.0, comp, tr), control(app, spec, tr, functions(regs, spec, info, mode, tr), _dt0(R, case, spec, U))
     put(fc, "system/fvSchemes", sch)
     put(fc, "system/fvSolution", sol)
     put(fc, "system/controlDict", ctl)
@@ -914,8 +923,8 @@ def solver(sym, tol, rel):
     return {"solver": "GAMG", "smoother": "DICGaussSeidel" if sym else "GaussSeidel", "tolerance": tol, "relTol": rel} if sym else {"solver": "PBiCGStab", "preconditioner": "DILU", "tolerance": tol, "relTol": rel}
 
 
-def solution(spec, app, nc, T, ref, pref, comp, tr):
-    tol, q = spec["run"]["tolerance"], methods(spec, comp)
+def solution(spec, app, nc, corr, T, ref, pref, comp, tr):
+    tol, q = spec["run"]["tolerance"], methods(spec, comp, corr)
     rx, rl = spec["numerics"].get("relax") or {}, q["relax"]
     nn = int(spec["numerics"].get("non_orthogonal", nc))
     TF = tnames(T)
@@ -940,7 +949,7 @@ def solution(spec, app, nc, T, ref, pref, comp, tr):
             out["relaxationFactors"] = {"equations": {'".*"': 1}}
         else:
             out["PIMPLE"].update(consistent=not comp, **({"residualControl": {"p": {"tolerance": otol, "relTol": 0}, "U": {"tolerance": otol, "relTol": 0}}} if o > 3 else {}))
-            out["relaxationFactors"] = {"fields": {"p": rl["p"] if "p" in rx or not comp else 0.7, "pFinal": 1, **({"rho": rl["rho"], "rhoFinal": 1} if comp else {})},
+            out["relaxationFactors"] = {"fields": {"p": rl["p"] if "p" in rx or not comp else min(rl["p"], 0.7), "pFinal": 1, **({"rho": rl["rho"], "rhoFinal": 1} if comp else {})},
                                         "equations": {"U": rl["u"], f'"({TF})"': rl["turbulence"], '"(h|e)"': rl["energy"], f'"(U|h|e|{TF})Final"': 1}}
     else:
         rc = {"p": tol, "U": tol, f'"(h|e|{TF})"': tol}

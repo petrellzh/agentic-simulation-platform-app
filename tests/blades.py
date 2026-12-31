@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent)]
 import numpy as np                                                    # noqa: E402
+import yaml                                                           # noqa: E402
 
 from sim import config                                                # noqa: E402
 from sim.config import SimError, read_json                            # noqa: E402
@@ -215,6 +216,18 @@ def solve(key):
     return L
 
 
+def steep(key):
+    """叶片扭得厉害，网格里有非正交角 80° 以上的单元：也要算得稳，不能一直晃。"""
+    n, t, E = NAME[key], time.time(), HERE.parent / "examples" / "fan"
+    c = Case(TOP / f"{n} 很歪的网格")
+    c.geometry((E / "geometry.py").read_text(encoding="utf-8"), {"turn": -4})
+    c.setup({**yaml.safe_load((E / "case.yaml").read_text(encoding="utf-8")), "mesh": {"quality": "coarse", "mesher": key}})
+    q, r = c.mesh()["quality"]["air"], c.solve()
+    v = np.array([x[1] for x in read_json(c.dir / "计算" / "history.json")["monitors"]["wallForce.Mz"]])[-60:]
+    check(q["max_non_ortho"] > 80 and r["converged"] and np.ptp(v) < 0.01 * abs(v.mean()), f"{n}：最大不正交 {q['max_non_ortho']:.0f}° 的网格，{r['steps']} 步算稳，叶片扭矩 {v.mean() * 1000:.4g} mN·m，最后 60 步只变 {np.ptp(v) / abs(v.mean()):.2%}（{time.time() - t:.0f} 秒）")
+    return float(v.mean())
+
+
 if __name__ == "__main__":
     old = config.settings().get("mesher_window")
     try:
@@ -229,6 +242,8 @@ if __name__ == "__main__":
         L = {k: solve(k) for k in (None, *NAME)}
         a, b, d = L.values()
         check(max(a, b, d, key=abs) / min(a, b, d, key=abs) < 1.25, "三种网格算出的转动量：" + "、".join(f"{x * 1000:.4g}" for x in (a, b, d)) + " mN·m")
+        a, b = (steep(k) for k in NAME)
+        check(abs(a / b - 1) < 0.05, f"很歪的网格：两款软件的网格算出的扭矩差 {abs(a / b - 1):.1%}")
         if os.name == "nt" and WINDOW:                                # 放到标准位置：接着在装好的软件里跑示例时要用
             fake("turbogrid", os.environ["ProgramFiles"])
             fake("numeca", os.environ["SystemDrive"] + os.sep)

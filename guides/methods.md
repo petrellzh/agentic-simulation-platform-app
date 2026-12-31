@@ -21,6 +21,7 @@ time: {end: 1, dt: 0.001}     # 或者 co: 0.8，按库朗数自动定时间步
 - 从雷诺平均到大涡：稳态、只要平均量用 RAS；分离区的大尺度非定常用 SAS 或 DES 类；要湍流脉动、噪声用 LES；很低的雷诺数、简单几何才能用 DNS。DES、LES、DNS 都要三维、瞬态、细网格，先估算时间再决定。
 - 雷诺应力模型用在强旋流（旋风分离器）、弯管二次流；难收敛，先用 realizableKE 算好看趋势。
 - 壁面：y+ 30 以上用壁面函数，y+ 约 1 解析到壁面；auto 会按网格自己选。
+- 网格里有非正交角 70° 以上的单元时，压力松弛自动用 0.3；用户自己写了 relax.p 就照他的，残差或进口压力一直晃时先把它改回 0.3。
 - 发散时按这个顺序放松：turbulence_convection 和 convection 改 upwind；limiter: cell；减小 relax；瞬态减小时间步。算稳以后再换回二阶。
 - 最后的结果用二阶（linearUpwind 或 limitedLinear）；大涡和直接模拟用中心差分类（LUST、linear、filteredLinear2），迎风的耗散会把小涡抹掉。
 - 四面体、多面体网格：gradient: leastSquares 更准。固体导热已经默认用它。

@@ -90,8 +90,9 @@ class Fluid:
         if corr == old:
             return
         self.corr = corr
+        relax = (r"(relaxationFactors\s*\{\s*fields\s*\{\s*p\s+)[\d.]+;", f"{FC.methods(self.spec, corr=corr)['relax']['p']:g}")
         for f, r in (("fvSchemes", ((r"(laplacianSchemes\s*\{[^}]*?default\s+Gauss linear )" + re.escape(old) + ";", corr), (r"(snGradSchemes\s*\{[^}]*?default\s+)" + re.escape(old) + ";", corr))),
-                     ("fvSolution", () if "non_orthogonal" in self.spec["numerics"] else ((r"(SIMPLE\s*\{[^}]*?nNonOrthogonalCorrectors\s+)\d+;", str(nc)),))):
+                     ("fvSolution", (*(() if "non_orthogonal" in self.spec["numerics"] else ((r"(SIMPLE\s*\{[^}]*?nNonOrthogonalCorrectors\s+)\d+;", str(nc)),)), relax))):
             p = self.fc / "system" / f
             t = p.read_text(encoding="utf-8")
             for a, b in r:

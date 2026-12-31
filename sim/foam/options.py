@@ -128,7 +128,7 @@ NORMAL = {
 ALGO = {
     "auto": ("自动", "稳态不可压用 SIMPLEC，可压缩用 SIMPLE；瞬态按时间步大小选 PISO 或 PIMPLE"),
     "simple": ("SIMPLE", "稳态，压力 0.3、速度 0.7 松弛"),
-    "simplec": ("SIMPLEC", "稳态，压力不用松弛，收敛快"),
+    "simplec": ("SIMPLEC", "稳态，压力不用松弛，收敛快；非正交角 70° 以上的网格上压力松弛用 0.3"),
     "piso": ("PISO", "瞬态，库朗数小于 1"),
     "pimple": ("PIMPLE", "瞬态，每步反复迭代，时间步可以大"),
 }

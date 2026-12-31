@@ -13,7 +13,7 @@ from sim.agent import tools
 from sim.agent.loop import Agent, mode
 from sim.config import MAC, WIN, SimError, read_json, to_yaml, write_json
 from sim.foam import free, panel, runtime
-from sim.foam.case import methods
+from sim.foam.case import corrected, methods
 from sim.mesh import trace
 from sim.pipeline import Case
 from sim.post import curves
@@ -115,7 +115,7 @@ class Project:
             if info and not c.free:
                 from sim.mesh import choose
                 out["way"] = choose.text(choose.current(out["raw"], info, s), not any(b["kind"] == "fluid" for b in info["bodies"]))
-            out["spec"] = {"physics": s["physics"], "transient": bool(s["time"].get("end")), "time": s["time"], "boundaries": {n: {**b, "label": KIND.get(b["type"], b["type"])} for n, b in s["boundaries"].items()}, "bodies": s["bodies"], "materials": {n: {k: v for k, v in (m or {}).items() if isinstance(v, (int, float, str))} for n, m in s["_mat"].items()}, "turbulence": (s.get("turbulence") or {}).get("model"), **self.effective(s), "mesh": s["mesh"], "run": s["run"], "notes": s.get("_note") or [], "structure": s.get("structure")}
+            out["spec"] = {"physics": s["physics"], "transient": bool(s["time"].get("end")), "time": s["time"], "boundaries": {n: {**b, "label": KIND.get(b["type"], b["type"])} for n, b in s["boundaries"].items()}, "bodies": s["bodies"], "materials": {n: {k: v for k, v in (m or {}).items() if isinstance(v, (int, float, str))} for n, m in s["_mat"].items()}, "turbulence": (s.get("turbulence") or {}).get("model"), **self.effective(s, c), "mesh": s["mesh"], "run": s["run"], "notes": s.get("_note") or [], "structure": s.get("structure")}
         if c.free:
             out["free"] = {**panel.overview(c.dir, out["raw"] or {}), "base": self.rel(c.dir / free.SRC), "stamp": max((f.stat().st_mtime_ns for f in free.files(c.dir).values()), default=0)}
         out["steps"] = trace.load(c.dir)                              # 划网格的每一步，界面用来回放
@@ -140,11 +140,11 @@ class Project:
         return out
 
     @staticmethod
-    def effective(s):
-        """实际采用的湍流模型、格式和算法（用户没选的是默认值）。"""
+    def effective(s, c=None):
+        """实际采用的湍流模型、格式和算法（用户没选的是默认值，和网格歪不歪有关）。"""
         if s["physics"] not in ("flow", "heat", "fsi") or not s.get("turbulence"):
             return {}
-        q = methods(s)
+        q = methods(s, corr=corrected(c.dir, c.info)) if c else methods(s)
         return {"turbulence_model": "DNS" if s["turbulence"].get("dns") else s["turbulence"].get("model"), "methods": q, "reference": {k: s["reference"][k] for k in ("temperature", "pressure")}}
 
     def curves(self):

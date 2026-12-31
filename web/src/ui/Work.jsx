@@ -30,7 +30,7 @@ export default function Work() {
 
 // 几何、网格、结果共用一个三维画布，切换页签不用重新创建
 function Space({ tab, c, pid, busy }) {
-  const el = useRef(), [v, setV] = useState(null), on = useRef({}), way = useSteps(c, pid), path = tab === "mesh" && (way.live || way.steps.length > 0), drawn = way.steps.some((s) => s.file), ready = tab === "geometry" ? c.geometry : tab === "mesh" ? (way.live ? drawn : c.mesh || drawn) : c.run;
+  const el = useRef(), [v, setV] = useState(null), on = useRef({}), way = useSteps(c, pid), path = tab === "mesh" && (way.live || way.steps.length > 0 || !!c.mesh), drawn = way.steps.some((s) => s.file), ready = tab === "geometry" ? c.geometry : tab === "mesh" ? (way.live ? drawn : c.mesh || drawn) : c.run;
   useEffect(() => { let x; try { x = new Viewer(el.current, { pick: (...a) => on.current.pick?.(...a), hover: (...a) => on.current.hover?.(...a) }); } catch (e) { toast("这台电脑的三维显示不可用：" + e.message); return; } setV(x); window.__viewer = x; return () => x.dispose(); }, []);
   const props = { v, c, pid, busy, on };
   return <div className={"space" + (path ? " with-steps" : "")}><div className="duo"><div><div className="stage"><div className="canvas" ref={el} style={{ visibility: ready ? "" : "hidden" }} />{v && ready && <Views v={v} c={c} tab={tab} />}

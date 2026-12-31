@@ -57,8 +57,8 @@ def summary(r: Result, time=None) -> dict:
         _free(r, out, time)
     elif r.foam:
         fl = [p for p in r.foam if p.kind == "fluid"]
-        for p in fl:
-            _flow(r, p, out, time)
+        rise = {p.name: _flow(r, p, out, time) for p in fl}
+        _rotor(r, out, time, rise)
         if r.physics == "heat":
             _heat(r, out, time)
         if fl:
@@ -155,8 +155,11 @@ def _io(r, p):
     return [n for n in p.patches if (b.get(n) or {}).get("type") in ("inlet", "outlet", "opening", "freestream")]
 
 
+RISE = {"压降（静压）": "静压升高", "总压损失": "总压升高"}
+
+
 def _flow(r, p, out, time):
-    """一个流体域的流速、流量和压降。"""
+    """一个流体域的流速、流量和压降。返回 (质量流量, 总压升高)。"""
     io, b, T = _io(r, p), r.spec["boundaries"], "T" in p.available()
     many = len([q for q in r.foam if q.kind == "fluid"]) > 1
     s = r.stats("U", time, p.name)
@@ -175,11 +178,18 @@ def _flow(r, p, out, time):
         rows.append([n, {"inlet": "入口", "outlet": "出口", "opening": "开放", "freestream": "远场"}[ty], num(m), num(m / rho) if r.run["mode"] != "comp" else "—", num(ps), num(pt), *([num(r.bulk("T", [n], time))] if T else [])])
     out["tables"].append(table("进出口" + (f"（{p.name}）" if many else ""), ["边界", "类型", "质量流量 kg/s", "体积流量 m³/s", "平均静压 Pa", "平均总压 Pa", *(["混合温度 ℃"] if T else [])], rows, "流进为正。" + {"2d": "二维：每米厚度。", "axi": "轴对称：整圈。"}.get(r.dim, "")))
     if m_in and abs(m_in - m_out) > 5e-3 * m_in and not r.run.get("transient"):
-        out["warnings"].append(f"进出口流量相差 {abs(m_in - m_out) / m_in * 100:.2g}%，还没有充分收敛")
+        pair = [n for n in p.patches if (b.get(n) or {}).get("type") == "periodic"]
+        still = [n for n in p.patches if (b.get(n) or {}).get("type") == "wall"] if r.spec.get("rotating") else []
+        leak = {k: r.flow(v, time) if v else 0.0 for k, v in (("pair", pair), ("still", still))}      # 周期面从一侧出去的应该正好从另一侧进来；壁面不应该有流量
+        k = max(leak, key=lambda x: abs(leak[x]))
+        out["warnings"].append(f"进出口流量相差 {abs(m_in - m_out) / m_in * 100:.2g}%，" + ("还没有充分收敛" if abs(leak[k]) < 0.5 * abs(m_in - m_out) else
+                               (f"差在周期面上：{'、'.join(pair)} 两侧的网格对不严" if k == "pair" else f"差在不转的壁面上：{'、'.join(n for n in still if abs(r.flow([n], time)) > 0.2 * abs(leak[k]))} 和别的面相接的棱边，网格没有贴准")
+                               + "，多算几步也不会变好。把它们划细一点（mesh.refine 里给这几个面写更小的 size），或者 mesh.quality 提高一档"))
     if P["inlet"] and P["outlet"]:
         w = lambda q, k: sum(x[0] * x[k] for x in q) / max(sum(x[0] for x in q), 1e-300)
-        _key(out, "压降（静压）", w(P["inlet"], 1) - w(P["outlet"], 1), "Pa")
-        _key(out, "总压损失", w(P["inlet"], 2) - w(P["outlet"], 2), "Pa")
+        for k, (down, up) in enumerate(RISE.items(), 1):               # 泵和风扇：出口的压力比进口高
+            d = w(P["inlet"], k) - w(P["outlet"], k)
+            _key(out, *((up, -d) if d < 0 and r.spec.get("rotating") else (down, d)), "Pa")
     if r.run["mode"] == "comp":
         s = r.stats("Mach", time, p.name)
         _key(out, "最大马赫数", s["max"])
@@ -187,6 +197,42 @@ def _flow(r, p, out, time):
         c = 343.0 if p.mat.get("phase") == "gas" else 1480.0
         if s["max"] > 0.3 * c and p.mat.get("phase") == "gas":
             out["warnings"].append(f"最大流速 {s['max']:.0f} m/s，马赫数超过 0.3，空气的压缩性不能忽略，建议设 compressible: true")
+    return (m_in, w(P["outlet"], 2) - w(P["inlet"], 2)) if P["inlet"] and P["outlet"] else None
+
+
+def _rotor(r, out, time, rise):
+    """转动的壁面：轴扭矩、轴功率；有进出口时再给效率，液体给扬程。只算一圈里的一份时，换算到整圈。"""
+    b, rows = r.spec["boundaries"], []
+    todo = [(z["walls"], z) for z in r.spec["rotating"]] + [([n], q["rotate"]) for n, q in b.items() if q.get("rotate")]
+    n = max((round(360 / abs(q["angle"])) for q in b.values() if q["type"] == "periodic" and q.get("angle")), default=1)
+    if r.dim != "3d":
+        return
+    for walls, z in todo:
+        p = next((p for p in r.foam if p.kind == "fluid" and p.pick(walls)), None) if walls else None
+        w = z["rpm"] * math.pi / 30
+        if not p or not w:
+            continue
+        a = np.asarray(z["axis"], float)
+        P = -w * float(np.dot(r.force(walls, time, z["center"])["moment"], a / np.linalg.norm(a)))      # 正：轴带动流体；负：流体推着轴转
+        rows.append(["、".join(walls), num(z["rpm"]), *([num(P / abs(w))] if n > 1 else []), num(n * P / abs(w)), num(n * P)])
+        if len(todo) > 1 or r.run.get("transient"):
+            continue
+        all_ = f"整圈，{n} 份" if n > 1 else ""
+        _key(out, "轴扭矩", n * P / abs(w), "N·m", all_)
+        _key(out, "轴功率", n * P, "W", all_)
+        m, d = rise.get(p.name) or (0, 0)
+        if r.run["mode"] == "comp" or not m * d * P > 0:
+            continue
+        if d > 0 and p.mat.get("phase") == "liquid":
+            _key(out, "扬程", d / p.mat["rho"] / 9.80665, "m", "按进出口的总压")
+        e = m * d / p.mat["rho"] / P
+        e = e if d > 0 else 1 / e
+        _key(out, "效率", 100 * e, "%", "总压对应的功率和轴功率的比")
+        if e > 1:
+            out["warnings"].append("算出的效率超过了 100%，这不可能：多半是还没有算收敛，或者转动的壁面没有写全（rotating 的 walls）")
+    if rows:
+        out["tables"].append(table("转动的部件", ["转动的面", "转速 r/min", *(["算的这一份，扭矩 N·m"] if n > 1 else []), "轴扭矩 N·m", "轴功率 W"], rows,
+                                   "正值是轴带动流体，负值是流体推着轴转。" + (f"算的是一圈里的一份，轴扭矩和轴功率已经换算到整圈（{n} 份）。" if n > 1 else "")))
 
 
 def _heat(r, out, time):

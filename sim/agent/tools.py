@@ -71,8 +71,8 @@ TOOLS = [
     _t("confirm", "一步做完、自己检查过没有问题以后，请用户确认，再做下一步。界面上会显示一张卡片，用户点“没问题”或者说要改什么，返回用户的回答。几何建好、设置写好、网格划好以后都要用。", {
         "step": _s("请用户确认哪一步", enum=["geometry", "setup", "mesh", "result"]),
         "summary": _s("给用户看的一两句话：做成了什么样，哪些是你假设的、要请用户留意。不要罗列界面上已经有的数字")}, ["step"]),
-    _t("mesh", "按当前设置划网格，返回单元数、质量、边界层情况和一张图。几何或网格设置改了以后要重新划。开始前平台会弹出窗口，由用户决定用哪个工具划（平台自带的开源工具，或者用户电脑里装的 ICEM CFD）、划结构化还是非结构化网格。你可以用下面的参数推荐，推荐会显示在窗口里，最后以用户选的为准，不要自己去改 mesh.mesher 和 mesh.kind。", {
-        "tool": _s("推荐的工具", enum=["snappy", "cartesian", "poly", "tet", "gmsh", "sweep", "blocks", "icem"]),
+    _t("mesh", "按当前设置划网格，返回单元数、质量、边界层情况和一张图。几何或网格设置改了以后要重新划。开始前平台会弹出窗口，由用户决定用哪个工具划（平台自带的开源工具，或者用户电脑里装的 ICEM CFD、TurboGrid、NUMECA AutoGrid5）、划结构化还是非结构化网格。你可以用下面的参数推荐，推荐会显示在窗口里，最后以用户选的为准，不要自己去改 mesh.mesher 和 mesh.kind。", {
+        "tool": _s("推荐的工具。turbogrid、numeca（AutoGrid5）只划叶轮机械的叶片通道", enum=["snappy", "cartesian", "poly", "tet", "gmsh", "sweep", "blocks", "icem", "turbogrid", "numeca"]),
         "kind": _s("推荐的网格类型。非结构化：snappy、cartesian 是六面体为主，icem 是四面体＋棱柱层", enum=["structured", "unstructured"]),
         "why": _s("推荐的理由，一句话，给用户看")}),
     _t("solve", "用当前设置求解，算完返回结果摘要（关键数字、表格、提醒）和一张图。网格没划或过期时会先划网格。计算可能要几分钟到几十分钟。"),
@@ -196,6 +196,12 @@ class Ctx:
 
     def say(self, s):
         self.emit("say", str(s))
+
+    def line(self, case=None, lab=""):
+        """划网格时用：一行行的文字进度，加上每一步的画面。"""
+        from ..mesh.trace import Line
+        name = (case or self.case).name
+        return Line(lambda t: self.say(f"{lab}：{t}" if lab else t), lambda d: self.emit("stage", {**d, "case": name}))
 
     def call(self, op, case=None, **kw):
         return self.worker.call(op, case=(case or self.case).dir, **kw)
@@ -621,7 +627,7 @@ def choose(ctx: Ctx, tool=None, kind=None, why=None, choice=None) -> str:
             return ""
         o = C.options(c, tool, kind)
         q = o["pick"]
-        if tool == "icem" and q["tool"] != "icem" or kind and q["kind"] != kind:
+        if tool in ("icem", *C.ROWS) and q["tool"] != tool or kind and q["kind"] != kind:
             raise SimError(C.cannot(o, tool, kind))
         take({**q, "quality": None})
         return ""
@@ -740,6 +746,9 @@ def setup(ctx: Ctx, settings=None, changes=None):
     st = c.status()
     t = setup_text(s, c.info)
     t += "\n网格" + ("不受影响" if st["mesh"] == "ok" else "需要划分" if st["mesh"] == "none" else "需要重新划分") + "。" + then(ctx, "setup") + (f"\n{said}" if said else "")
+    if st["mesh"] != "ok" and not c.free:
+        from ..mesh import choose as C
+        t += "".join(f"\n{x}" for x in [C.about(c.info)] if x)
     if s["physics"] == "openfoam":
         return Out(f"自由算例的设置已保存：步骤 {'　→　'.join(s['steps'])}", ui={"line": s["app"] or "自由算例", "tab": "setup"})
     phys = {"flow": "流场", "heat": "传热", "structure": "结构", "fsi": "流固耦合"}[s["physics"]]
@@ -755,7 +764,7 @@ def mesh(ctx: Ctx, tool=None, kind=None, why=None, choice=None):
     t0 = time.time()
     ctx.drop(c)
     try:
-        w = c.mesh(ctx.say, ctx.job)
+        w = c.mesh(ctx.line(c), ctx.job)
     finally:
         ctx.emit("case")
     t = mesh_text(w, c.info)
@@ -764,9 +773,9 @@ def mesh(ctx: Ctx, tool=None, kind=None, why=None, choice=None):
         t += f"\n求解大约需要 {duration(e)}（粗略估计，{config.cores()} 核）。"
     kw = {}
     if c.info["dim"] == "3d" and s["physics"] != "structure":
-        L = np.ptp(np.array(c.info["bbox"]), axis=0)
-        a = int(np.argmin(L))
-        kw = {"cut": {"axis": a, "at": 0.5}, "view": ["+x", "-y", "+z"][a]}
+        from ..mesh.trace import half
+        q = half(c.dir, c.info) or {"axis": int(np.argmin(np.ptp(np.array(c.info["bbox"]), axis=0))), "at": 0.5}
+        kw = {"cut": q, "view": ["+x", "-y", "+z"][q["axis"]]}
     from ..post.auto import close
     near = close(c.info)
     if near:
@@ -789,7 +798,7 @@ def solve(ctx: Ctx, choice=None):
         said += choose(ctx, choice=choice)
         ctx.say("先划网格")
         ctx.drop(c)
-        c.mesh(ctx.say, ctx.job)
+        c.mesh(ctx.line(c), ctx.job)
         ctx.emit("case")
     said += need(ctx, "mesh")
     s = c.spec()
@@ -1029,7 +1038,7 @@ def study(ctx: Ctx, kind, name=None, values=None, runs=None, measure=None, title
             ctx.say(f"第 {i + 1}/{len(todo)} 个：{lab}")
             ctx.drop(c)
             try:
-                learn(c.run(lambda d, i=i, lab=lab: ctx.emit("solve", {**d, "stage": f"{lab}（{i + 1}/{len(todo)}）" + (f" {d['stage']}" if d.get("stage") else "")}), lambda t, lab=lab: ctx.say(f"{lab}：{t}"), ctx.job), base.info["dim"] != "3d")
+                learn(c.run(lambda d, i=i, lab=lab: ctx.emit("solve", {**d, "stage": f"{lab}（{i + 1}/{len(todo)}）" + (f" {d['stage']}" if d.get("stage") else "")}), ctx.line(c, lab), ctx.job), base.info["dim"] != "3d")
             except SimError as e:
                 fails.append(f"{lab}：{e}")
                 rows.append((lab, x, c, None))
@@ -1039,6 +1048,13 @@ def study(ctx: Ctx, kind, name=None, values=None, runs=None, measure=None, title
     good = [q for q in rows if q[3]]
     if not good:
         raise SimError("所有方案都失败了：\n" + "\n".join(fails))
+    from ..post.summary import RISE
+    for down, up in ((f"{a} [Pa]", f"{b} [Pa]") for a, b in RISE.items()):      # 有的方案升、有的降：都写成升高，降的是负数
+        if any(up in q[3] for q in good) and any(down in q[3] for q in good):
+            for q in good:
+                m = {up if k == down else k: -v if k == down else v for k, v in q[3].items()}
+                q[3].clear()
+                q[3].update(m)
     keys = list(good[0][3])
     keys = [k for k in keys if all(k in q[3] for q in good) and any(q[3][k] is not None for q in good)]
     if not measure:                                                   # 自动挑：去掉各方案都一样的，最多 8 个
@@ -1190,7 +1206,12 @@ def imported(ctx: Ctx, f: Path) -> Out:
         (d / "输入").mkdir()
         shutil.copy2(f, d / "输入" / f.name)
         c = Case(d)
-        c.geometry(f'solid("part", load("{f.name}"))', job=ctx.job)
+        row = f.suffix.lower() in (".geomturbo", ".inf")
+        if row and f.suffix.lower() == ".inf":                        # 它要用到的几个曲线文件
+            for q in f.parent.iterdir():
+                if q.suffix.lower() in (".curve", ".crv") and q.is_file():
+                    shutil.copy2(q, d / "输入" / q.name)
+        c.geometry(f'fluid("air", blade_row(load("{f.name}")))' if row else f'solid("part", load("{f.name}"))', job=ctx.job)
         png = ctx.call("image", c, what="geometry", labels=False)
         keep = ctx.case.dir / "图片" / f"{int(time.time() * 1000)}.png"
         keep.parent.mkdir(exist_ok=True)
@@ -1201,7 +1222,7 @@ def imported(ctx: Ctx, f: Path) -> Out:
         return out
     finally:
         config.remove(d)
-    return ctx.see(out, "这是导入的零件。描述它是什么形状、各个管口或安装面在哪里")
+    return ctx.see(out, "这是导入的叶片，图上是一个叶片通道。描述叶片的形状、弯扭和流道的走向" if row else "这是导入的零件。描述它是什么形状、各个管口或安装面在哪里")
 
 
 def files(ctx: Ctx, path=None, offset=None, limit=None):
@@ -1228,7 +1249,7 @@ def files(ctx: Ctx, path=None, offset=None, limit=None):
         return Out("\n".join(L[:300]) or "空文件夹", ui={"line": path or "项目文件"})
     if f.suffix.lower() in IMAGE:
         return ctx.see(Out(f"图片 {ctx.rel(f)}", [f], {"line": f.name, "images": [{"type": "image", "title": f.name, "file": ctx.rel(f)}]}), "描述这张图的内容。如果是工程图纸，读出尺寸和标注。")
-    if f.suffix.lower() in (".step", ".stp", ".iges", ".igs", ".brep", ".stl", ".obj", ".ply", ".3mf"):
+    if f.suffix.lower() in (".step", ".stp", ".iges", ".igs", ".brep", ".stl", ".obj", ".ply", ".3mf", ".geomturbo", ".inf", ".curve", ".crv"):
         return imported(ctx, f)
     if f.suffix.lower() in (".xlsx", ".xls"):
         return Out(f"{ctx.rel(f)} 是 Excel 文件。用 python 工具读取：import pandas as pd; print(pd.read_excel(\"输入/{f.name}\"))", ui={"line": f.name})

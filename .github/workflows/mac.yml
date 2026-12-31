@@ -119,6 +119,9 @@ jobs:
       - name: 每种网格方法、修补、语音、官方算例
         if: always() && matrix.part == 1 && env.PY != ''
         run: '"$PY" tests/features.py'
+      - name: 叶片通道：建几何、划网格、求解
+        if: always() && matrix.part == 1 && env.PY != ''
+        run: '"$PY" tests/blades.py'
       - name: 和理论解、基准数据对比
         if: always() && env.PY != ''
         run: '"$PY" tests/validate.py -j1 --part=${{ matrix.part }}/4'

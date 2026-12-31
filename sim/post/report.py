@@ -223,8 +223,12 @@ def build(case: Path, result, o: dict) -> Path:
     if w:
         from ..mesh import view as MV
         from ..mesh.plan import made
+        from ..mesh.trace import half
         cut = cut_axis(r) if r.dim == "3d" and r.physics != "structure" else None
-        m, a = unpack(MV.build(case, info, None if not cut else {"axis": "xyz".index(cut), "at": 0.5}))
+        part = {"axis": "xyz".index(cut), "at": 0.5} if cut else None
+        if cut and (q := half(case, info)) and q["at"] != 0.5:         # 正中间看不到什么的（离心叶轮），切截面最大的地方
+            cut, part = "xyz"[q["axis"]], q
+        m, a = unpack(MV.build(case, info, part))
         rows, qs = [], w.get("quality") or {}
         for n, q in qs.items():
             lay = [x["coverage"] for x in ((w["bodies"].get(n) or {}).get("layer_result") or {}).values() if x.get("coverage") is not None]
@@ -232,7 +236,7 @@ def build(case: Path, result, o: dict) -> Path:
         if w.get("structure"):
             rows.append(["、".join(w["structure"]["bodies"]) + "（结构）", "二阶单元（Gmsh）", f"{w['structure']['elements']:,}", "—", "—", "—", "—"])
         look, near = {"view": {"x": "+x", "y": "-y", "z": "+z"}[cut]} if cut else {}, close(info)
-        fig = lambda t, **k: f'<figure>{img(render.draw(m, a, labels=False, **look, **k), t)}<figcaption>{t}{"，中间剖面" if cut else ""}</figcaption></figure>'
+        fig = lambda t, **k: f'<figure>{img(render.draw(m, a, labels=False, **look, **k), t)}<figcaption>{t}{"，中间剖面" if cut and part["at"] == 0.5 else "，剖面" if cut else ""}</figcaption></figure>'
         out.append("<h2>网格</h2>" + fig("网格") + (fig("物体附近的网格", zoom={"center": np.mean(near, axis=0).tolist(), "size": near[1][0] - near[0][0]}) if near else "") + tab(["部件", "划法", "单元数", "最大非正交角 °", "最大偏斜", "最大长宽比", "边界层完成度"], rows, "；".join([f"{n}：{b['note']}" for n, b in w["bodies"].items() if b.get("note")] + [f"{n}：{q['amiss']}" for n, q in qs.items() if q.get("amiss")])))
     # 计算
     out.append("<h2>计算过程</h2>" + tab(s["tables"][0]["columns"], s["tables"][0]["rows"]))

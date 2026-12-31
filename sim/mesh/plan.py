@@ -19,7 +19,7 @@ import numpy as np
 from ..config import SimError, cores, read_json, write_json
 from ..foam import files, runtime
 from .. import config, spec as S
-from . import cf, icem, sizing, snappy, structured, topology
+from . import autogrid, cf, icem, passage, sizing, snappy, structured, topology, trace, turbogrid
 
 
 def plans(case, info, spec):
@@ -158,12 +158,52 @@ def refinements(info, spec, body, h):
 
 # ---------------------------------------------------------------- 主入口
 def make(case: Path, spec: dict, on_line=None, job=None) -> dict:
+    """划网格。每一步都留下画面（trace.py），界面边划边显示。"""
     info = read_json(case / "几何" / "faces.json")
     if not info:
         raise SimError("还没有几何，先建几何")
-    out = case / "网格"
-    out.mkdir(exist_ok=True)
-    say = on_line or (lambda s: None)
+    (case / "网格").mkdir(exist_ok=True)
+    say = trace.Recorder(case, info, on_line)
+    try:
+        return _make(case, info, spec, case / "网格", say, job)
+    except BaseException as e:
+        say.fail(str(e).splitlines()[0] if isinstance(e, SimError) and str(e) else "已停止")
+        raise
+    finally:
+        say.close()
+
+
+def _start(case, info, spec, plan, bodies, tool, keys, say, size=True):
+    """告诉界面接下来的步骤，并做出前两步的画面：几何、每个面的网格大小。换方法重划时不再重复这两步。
+    size：有没有“网格大小”这一步。叶轮机械的软件按总数自己排，没有。"""
+    names, items = [b["name"] for b in bodies], info["faces"] if info["dim"] == "3d" else info["edges"]
+    who, rec, unit = "、".join(names), trace.of(say), info["unit"]
+    again = any(s["body"] == who and s["key"] == "geometry" for s in getattr(rec, "steps", []))
+    rec.start(who, tool, keys if again else ["geometry", *(["size"] if size else []), *keys])
+    if again or not rec.on:
+        return
+    mine = [i for i, f in enumerate(items) if set(names) & set(f["bodies"])]
+    L = np.ptp(np.array(info["bbox"] if len(bodies) > 1 else bodies[0]["bbox"]), axis=0)
+    one = names[0] if len(names) == 1 else None
+    rec.stage("geometry", lambda p: p.geometry(case, one), {"面" if info["dim"] == "3d" else "边": len(mine), "长宽高" if info["dim"] == "3d" else "长宽": "×".join(f"{x:.4g}" for x in (L if info["dim"] == "3d" else L[:2])) + f" {unit}"})
+    if not size:
+        return
+    want, h, boxes, lay = {}, max(plan[n]["size"] for n in names), [], []
+    for b in bodies:
+        p = plan[b["name"]]
+        want.update({i: min(w, want.get(i, 1e30)) for i, w in p["faces"].items()})
+        for r in refinements(info, spec, b, p["size"]):
+            want.update({i: r["size"] for i in mine if items[i]["name"] in (r.get("faces") or [])})
+            boxes += [r["box"]] if r.get("box") else []
+        try:
+            lay += (layer_spec(info, spec, b, p) or {}).get("groups", [])
+        except SimError:                                              # 设置里缺东西：真正用到的时候再说清楚
+            pass
+        want.update({i: p["size"] for i in mine if i not in want and b["name"] in items[i]["bodies"]})
+    rec.stage("size", lambda p: (p.sizes(case, one, want, h), [p.box(*q) for q in boxes]), {"整体大小": f"{h:.4g} {unit}", "最细的面": f"{min([h, *want.values()]):.3g} {unit}", "边界层": f"{max(g['n'] for g in lay)} 层，第一层 {min(g['first'] for g in lay):.3g} {unit}" if lay else None, "加密区": f"{len(boxes)} 个" if boxes else None})
+
+
+def _make(case, info, spec, out, say, job) -> dict:
     plan = plans(case, info, spec)
     H = {k: v["size"] for k, v in plan.items()}
     phys = spec["physics"]
@@ -185,7 +225,9 @@ def make(case: Path, spec: dict, on_line=None, job=None) -> dict:
                 except SimError as e:                                 # 自动选的方法划不成时换一种，用户指定的不换
                     if not auto or how != "snappy" or "算不动" in str(e) or not has("cartesian"):
                         raise
-                    say(f"{n}：{str(e).splitlines()[0][:160]}。改用 cfMesh 再划")
+                    why = str(e).splitlines()[0][:160].rstrip("。")
+                    trace.of(say).fail(f"{why}。改用 cfMesh 再划")
+                    say(f"{n}：{why}。改用 cfMesh 再划")
                     try:
                         res["bodies"][n] = _three(case, info, spec, plan, b, "cartesian", say, job)
                     except SimError as e2:
@@ -195,11 +237,14 @@ def make(case: Path, spec: dict, on_line=None, job=None) -> dict:
         res["structure"] = _solid(case, info, spec, plan, solids, say, job)
     res["cells"] = sum(b.get("cells", 0) for b in res["bodies"].values()) + (res.get("structure") or {}).get("elements", 0)
     if res["bodies"]:
+        trace.of(say).start("、".join(res["bodies"]), "checkMesh", ["check"])
         res["quality"] = quality(case, info, spec, list(res["bodies"]), say, job)
         if info["dim"] == "3d" and has("cartesian"):
             for b in info["bodies"]:
                 q = res["quality"].get(b["name"])
                 if q and not q["usable"] and res["bodies"][b["name"]]["mesher"] == "snappy" and wanted(spec, b) == "auto":
+                    _checked(case, info, spec, res, trace.of(say), f"{b['name']}有不能用的单元，改用 cfMesh 再划")
+                    trace.of(say).wait()                              # 画面要读这份网格，画完才能换掉
                     _second_try(case, info, spec, plan, b, res, say, job)
         res["cells"] = sum(b.get("cells", 0) for b in res["bodies"].values()) + (res.get("structure") or {}).get("elements", 0)
     for b in info["bodies"]:                                         # “最细”要算上用户要求的局部加密
@@ -210,7 +255,20 @@ def make(case: Path, spec: dict, on_line=None, job=None) -> dict:
     write_json(out / "info.json", res)
     from . import view
     view.write(case, info, spec)
+    if res["bodies"]:
+        _checked(case, info, spec, res, trace.of(say))
     return res
+
+
+def _checked(case, info, spec, res, rec, note=None):
+    """检查质量这一步的画面：整个网格半透明，最差的地方标红。"""
+    from . import view
+    q = list(res["quality"].values())
+    top = lambda k: max((x[k] or 0 for x in q), default=0)
+    kinds = {t: sum(x.get(k) or 0 for x in q) for k, t in (("hex", "六面体"), ("prism", "棱柱"), ("tet", "四面体"), ("poly", "多面体"))}
+    good = all(x.get("usable", True) for x in q)
+    rec.stage("check", note=note, build=lambda p: [p.worst(view.load(case / "计算" / "constant" / region_dir(spec, n) / "polyMesh"), 1 / info["scale"]) for n in res["bodies"]],
+              facts={"单元": trace.count(res["cells"]), "其中": "、".join(f"{t} {v / max(sum(kinds.values()), 1):.0%}" for t, v in kinds.items() if v), "最大非正交角": f"{top('max_non_ortho'):.3g}°", "最大偏斜": f"{top('max_skewness'):.3g}", "结论": "可以计算" if good else "有不能用的单元，要改网格"})
 
 
 def side(x, dim):
@@ -281,7 +339,10 @@ def _three(case, info, spec, plan, b, how, say, job):
     """三维的一个部件，按指定的方法划。"""
     n = b["name"]
     h = plan[n]["size"]
-    say(f"划分 {n}（{MESHERS[how][1]}，尺寸 {h:.4g} {info['unit']}）")
+    lay = layer_spec(info, spec, b, plan[n])
+    way = {"icem": "icem-hexa" if (spec.get("mesh") or {}).get("kind") == "structured" else "icem-tetra", "numeca": "autogrid"}.get(how, how)
+    _start(case, info, spec, plan, [b], MESHERS[how][1], [k for k in trace.WAYS[way] if lay or k not in ("layers", "shell", "icem-prism") if not (k == "poly" and b["kind"] != "fluid")], say, how not in passage.WAY)
+    say(f"划分 {n}（{MESHERS[how][1]}" + ("）" if how in passage.WAY else f"，尺寸 {h:.4g} {info['unit']}）"))
     if how == "sweep":
         return _sweep(case, info, spec, plan, b, say, job)
     if how == "gmsh":
@@ -292,10 +353,11 @@ def _three(case, info, spec, plan, b, how, say, job):
                 raise
             if wanted(spec, b) != "auto" or not has("tet"):
                 raise SimError(f"{e}。可以换一种网格方法，如 mesh.mesher: snappy") from None
+            trace.of(say).fail("Gmsh 没有划成，改用 cfMesh 划四面体")
             say(f"{n}：Gmsh 没有划成，改用 cfMesh 划四面体")
             return {**_three(case, info, spec, plan, b, "tet", say, job), "note": "Gmsh 没有划成，自动换成了 cfMesh 四面体"}
-    a = (h, plan[n], refinements(info, spec, b, h), layer_spec(info, spec, b, plan[n]), region_dir(spec, n), say, job)
-    own = {"blocks": structured.mesh, "icem": icem.mesh}
+    a = (h, plan[n], refinements(info, spec, b, h), lay, region_dir(spec, n), say, job)
+    own = {"blocks": structured.mesh, "icem": icem.mesh, "turbogrid": turbogrid.mesh, "numeca": autogrid.mesh}
     return cf.mesh(case, info, spec, b, how, *a) if how in cf.APP else own.get(how, snappy.mesh)(case, info, spec, b, *a)
 
 
@@ -336,6 +398,8 @@ MESHERS = {
     "gmsh": ("四面体转多面体", "Gmsh＋polyDualMesh", "很窄的弯曲缝隙；没有边界层", False),
     "blocks": ("分块六面体", "blockMesh", "结构化网格：自动把形状切成规整的块，块里排成整齐的六面体；形状要能一层层叠出来，或者沿一条路径延伸", False),
     "icem": ("ICEM CFD 网格", "ICEM CFD", "用这台电脑上装好的 ICEM CFD 划，kind 选 structured 或 unstructured", True),
+    "turbogrid": ("叶片通道六面体", "TurboGrid", "用这台电脑上装好的 TurboGrid 划叶轮机械的叶片通道；几何要用 blade_row 建，或者导入叶片文件", False),
+    "numeca": ("叶片通道六面体", "NUMECA AutoGrid5", "用这台电脑上装好的 NUMECA AutoGrid5 划叶轮机械的叶片通道；几何要用 blade_row 建，或者导入叶片文件", False),
 }
 MADE = {"gmsh-2d": "Gmsh 平面网格", "gmsh-poly": "Gmsh 四面体转多面体", "gmsh-tet": "Gmsh 四面体"}
 
@@ -348,7 +412,8 @@ def made(b):
     return MADE.get(k) or (f"{MESHERS[k][0]}（{MESHERS[k][1]}）" if k in MESHERS else k)
 
 
-ALIAS = {"hex": "snappy", "snappyhexmesh": "snappy", "cfmesh": "cartesian", "cartesianmesh": "cartesian", "polyhedral": "poly", "polymesh": "poly", "pmesh": "poly", "cfpoly": "poly", "tetmesh": "tet", "cftet": "tet", "structured": "blocks", "blockmesh": "blocks", "block": "blocks", "multiblock": "blocks", "hexa": "blocks", "icemcfd": "icem", "icem cfd": "icem", "extrude": "sweep", "tetrahedral": "tet"}
+ALIAS = {"hex": "snappy", "snappyhexmesh": "snappy", "cfmesh": "cartesian", "cartesianmesh": "cartesian", "polyhedral": "poly", "polymesh": "poly", "pmesh": "poly", "cfpoly": "poly", "tetmesh": "tet", "cftet": "tet", "structured": "blocks", "blockmesh": "blocks", "block": "blocks", "multiblock": "blocks", "hexa": "blocks", "icemcfd": "icem", "icem cfd": "icem", "extrude": "sweep", "tetrahedral": "tet",
+         "ansys turbogrid": "turbogrid", "cfx-turbogrid": "turbogrid", "autogrid": "numeca", "autogrid5": "numeca", "igg": "numeca", "numeca autogrid5": "numeca"}
 
 
 def has(how):
@@ -373,6 +438,8 @@ def mesher(info, spec, b):
         raise SimError(f"mesh.mesher 没有 {want}。可以选：{'、'.join(f'{k}（{v[0]}）' for k, v in MESHERS.items())}")
     if stl and not MESHERS[want][3]:
         raise SimError(f"{b['name']} 是三角网格文件，不能用 {want}（{MESHERS[want][0]}），它需要 CAD 实体。可以用 snappy、cartesian、poly、tet")
+    if want in passage.WAY and (w := passage.why(info, b["name"])):
+        raise SimError(w)
     if want == "blocks" and stl:
         raise SimError(f"{b['name']} 是三角网格文件，分不了块，划不了结构化网格")
     if want in cf.APP and not has(want):
@@ -383,11 +450,14 @@ def mesher(info, spec, b):
 # ---------------------------------------------------------------- Gmsh
 def call_gmsh(job_file: Path, say, job, timeout=3600, module="sim.mesh.gmsh_mesh"):
     env = runtime.python_env()
-    res = {}
+    res, rec = {}, trace.of(say)
 
     def line(s):
         if s.startswith("RESULT "):
             res.update(json.loads(s[7:]))
+        elif s.startswith("STAGE ") and rec.on:                       # 做完了一步，网格存在一个文件里
+            q = json.loads(s[6:])
+            rec.stage(q["key"], lambda p: p.saved(q, res.get("place")), q["facts"], cmd=f"Gmsh：{q['cmd']}", files=[f"网格/{job_file.name}"])
         elif "Error" in s or "Warning : " in s and "ill-shaped" in s:
             say(s.strip())
     code, tail = runtime.stream([sys.executable, "-X", "utf8", "-m", module, str(job_file)], job_file.parent, env, job_file.with_suffix(".log"), line, job, timeout)
@@ -427,6 +497,7 @@ def _job(case, info, spec, plan, bodies, name, **k):
         if H[b["name"]] < 0.95 * j["size"]:
             j["refine"].append({"box": [np.subtract(b["bbox"][0], 0).tolist(), np.add(b["bbox"][1], 0).tolist()] if info["dim"] == "3d" else [b["bbox"][0][:2], b["bbox"][1][:2]], "size": H[b["name"]]})
     p = case / "网格" / f"{name}.json"
+    j["show"] = str(case / "网格" / "过程")
     write_json(p, j)
     return p, j
 
@@ -446,7 +517,7 @@ def patch_types(spec, info, names):
         elif t == "periodic":
             o = b[n]
             out[n] = "cyclicAMI"
-            extra[n] = {"neighbourPatch": o["pair"], "matchTolerance": 1e-3, **({"transform": "rotational", "rotationAxis": o["axis"], "rotationCentre": [v * info["scale"] for v in o.get("center", [0, 0, 0])]} if o.get("axis") else {"transform": "translational", "separationVector": [v * info["scale"] for v in o["offset"]]} if o.get("offset") else {"transform": "noOrdering"})}
+            extra[n] = {"neighbourPatch": o["pair"], "matchTolerance": 0.02, "lowWeightCorrection": 0.2, **({"transform": "rotational", "rotationAxis": o["axis"], "rotationCentre": [v * info["scale"] for v in o.get("center", [0, 0, 0])], **({"rotationAngle": float(o["angle"])} if o.get("angle") else {})} if o.get("axis") else {"transform": "translational", "separationVector": [v * info["scale"] for v in o["offset"]]} if o.get("offset") else {"transform": "noOrdering"})}
         elif t in ("inlet", "outlet", "opening", "freestream"):
             out[n] = "patch"
         else:
@@ -515,9 +586,14 @@ def _planar(case, info, spec, plan, regions, say, job):
     boxy = all(len([e for e in info["edges"] if b["name"] in e["bodies"]]) == 4 for b in regions)
     grid = m.get("structured", boxy)
     turn = m.get("curvature", sizing.Q[m.get("quality", "medium")]["turn"])      # 曲率处处不同的边（翼型的前缘）按当地曲率加密
+    rec = trace.of(say)
+    _start(case, info, spec, plan, regions, "Gmsh", trace.WAYS["planar"], say)
     p, j = _job(case, info, spec, plan, regions, "planar", layers=lay, quads=m.get("quads", True), transfinite=bool(grid), divisions=m.get("divisions"), curvature=turn)
     r = call_gmsh(p, say, job)
     d = config.npz(Path(j["out"]))
+    ks = [k for k in d.files if k.startswith("cell_")]
+    num = lambda t: sum(len(d[k]) for k in ks if k.endswith(f"_{t}"))
+    rec.stage("flat", lambda p: p.plane(d["points"], [d[k] for k in ks], mark=[d["layer_" + k[5:]] if "layer_" + k[5:] in d.files else None for k in ks]), {"四边形": trace.count(num(3)), "三角形": trace.count(num(2)), "边界层": f"{lay['groups'][0]['n']} 层" if r.get("layers") else None}, cmd="Gmsh", files=[f"网格/{p.name}"])
     s = info["scale"]
     pts = d["points"][:, :2] * s
     names = names_of(info, False)
@@ -574,6 +650,9 @@ def _sweep(case, info, spec, plan, b, say, job):
     p, j = _job(case, info, spec, plan, [b], f"sweep_{b['name']}", layers=L, quads=m.get("quads", True), transfinite=m.get("structured", True), sweep={"axis": ax, "open": ways, "divisions": (m.get("divisions") or {}).get("sweep")})
     r = call_gmsh(p, say, job)
     d = config.npz(Path(j["out"]))
+    rec, at, ks = trace.of(say), r["swept"], [k for k in d.files if k.startswith("cell_")]
+    flat = np.c_[d["points"][:, :2], np.zeros(len(d["points"]))] @ np.array(at["R"]) + np.array(at["o"])
+    rec.stage("section", lambda p: (p.plane(flat, [d[k] for k in ks], "截面", mark=[d["layer_" + k[5:]] if "layer_" + k[5:] in d.files else None for k in ks]), p.geometry(case, b["name"], "ghost")), {"截面上的格子": trace.count(sum(len(d[k]) for k in ks)), "边界层": f"{L['groups'][0]['n']} 层" if L and r.get("layers") else None}, cmd="Gmsh", files=[f"网格/{p.name}"])
     cells = [(int(n[1:]), d[f"cell_{i}_{et}"]) for i, n in enumerate(r["bodies"]) for et in (2, 3) if f"cell_{i}_{et}" in d]
     P, B, faces, tags = sweep.extrude(d["points"], cells, d["face_1"], d["ftag_1"], r["swept"])
     names, iface = names_of(info, True), interfaces(info)
@@ -584,7 +663,10 @@ def _sweep(case, info, spec, plan, b, say, job):
         if b["name"] in n.split("_to_"):
             q, other = interface_patch(info, spec, b["name"], n)
             types[q], extra[q] = ("mappedWall", mapped(info, b["name"], other)) if spec["physics"] == "heat" else ("wall", {})
-    nc = topology.write_region(case / "计算" / "constant" / region_dir(spec, b["name"]) / "polyMesh", P * info["scale"], B, faces, tags, nm, types, extra)
+    to = case / "计算" / "constant" / region_dir(spec, b["name"]) / "polyMesh"
+    nc = topology.write_region(to, P * info["scale"], B, faces, tags, nm, types, extra)
+    rec.stage("extrude", lambda p: p.volume(files.read_mesh(to), f=1 / info["scale"]), {"层数": len(at["z"]) - 1, "单元": trace.count(nc)})
+    rec.wait()
     w = [float(x) for x in plan[b["name"]]["faces"].values()]
     return {"cells": nc, "mesher": "sweep", "size": H[b["name"]], "finest": float(min([H[b["name"]], *w])), "layers": r.get("layers"), **({"note": r["note"]} if r.get("note") else {}), "sections": len(r["swept"]["z"]) - 1}
 
@@ -606,9 +688,15 @@ def _tets(case, info, spec, plan, b, say, job):
             q, other = interface_patch(info, spec, b["name"], n)
             types[q], extra[q] = ("mappedWall", mapped(info, b["name"], other)) if spec["physics"] == "heat" else ("wall", {})
     f = np.c_[d["face_2"], np.full(len(d["face_2"]), -1)]
-    nc = topology.write_region(case / "计算" / "constant" / region_dir(spec, b["name"]) / "polyMesh", pts, [_right(pts, d["cell_0_4"])], f, tags, nm, types, extra)
+    to, rec = case / "计算" / "constant" / region_dir(spec, b["name"]) / "polyMesh", trace.of(say)
+    nc = topology.write_region(to, pts, [_right(pts, d["cell_0_4"])], f, tags, nm, types, extra)
+    rec.stage("volume", lambda p: p.volume(files.read_mesh(to), f=1 / info["scale"]), {"四面体": trace.count(nc)}, cmd="Gmsh：generate(3)", files=[f"网格/{p.name}"])
+    rec.wait()
     if b["kind"] == "fluid":
+        rec.begin("poly", cmd="polyDualMesh 35")
         nc = _poly(case, region_dir(spec, b["name"]), b["name"], job) or nc
+        rec.stage("poly", lambda p: p.volume(files.read_mesh(to), f=1 / info["scale"]), {"多面体": trace.count(nc)})
+        rec.wait()
     w = [float(x) for x in plan[b["name"]]["faces"].values()]
     return {"cells": nc, "mesher": "gmsh-poly" if b["kind"] == "fluid" else "gmsh-tet", "size": H[b["name"]], **({"finest": min(w)} if w and min(w) < 0.93 * H[b["name"]] else {})}
 
@@ -648,24 +736,29 @@ def _solid(case, info, spec, plan, solids, say, job):
     if not solids:
         raise SimError("结构分析需要至少一个 solid 部件")
     if any(b["source"] == "mesh" for b in solids):
-        return _solid_stl(case, info, plan, solids, say, job)
+        return _solid_stl(case, info, spec, plan, solids, say, job)
+    d3, rec = info["dim"] == "3d", trace.of(say)
+    _start(case, info, spec, plan, solids, "Gmsh", trace.WAYS["solid"] if d3 else ["curves", "surface", "second"], say)
     say(f"划分固体（Gmsh 二阶{'四面体' if info['dim'] == '3d' else '平面单元'}，尺寸 {max(H[b['name']] for b in solids):.4g} {info['unit']}）")
     k = {} if info["dim"] == "3d" else {"quads": (spec.get("mesh") or {}).get("quads", True), "transfinite": all(len([e for e in info["edges"] if b["name"] in e["bodies"]]) == 4 for b in solids)}
     p, j = _job(case, info, spec, plan, solids, "solid", second=True, optimize=True, **k)
     r = call_gmsh(p, say, job)
+    rec.stage("second", lambda p: p.curved(config.npz(Path(j["out"]))), {"单元": trace.count(sum(r["cells"].values())), "节点": trace.count(r["nodes"])}, cmd="Gmsh：setOrder(2)", files=[f"网格/{p.name}"])
     return {"elements": sum(r["cells"].values()), "nodes": r["nodes"], "bodies": r["bodies"], "file": "solid.npz", "size": {b["name"]: H[b["name"]] for b in solids}}
 
 
-def _solid_stl(case, info, plan, solids, say, job):
+def _solid_stl(case, info, spec, plan, solids, say, job):
     """三角网格文件（STL）围成的固体：TetWild 直接划四面体，再变成二阶。"""
     if len(solids) > 1:
         raise SimError("三角网格文件（STL）的受力分析一次只能算一个部件：几个部件之间的接触面对不上。把它们在几何脚本里合成一个，或者改用 STEP 文件")
     b = solids[0]
     h = plan[b["name"]]["size"]
+    _start(case, info, {**(spec or {}), "mesh": (spec or {}).get("mesh") or {}}, plan, [b], "TetWild", trace.WAYS["wild"], say)
     say(f"划分固体（TetWild 二阶四面体，尺寸 {h:.4g} {info['unit']}）")
     p, out = case / "网格" / "solid.json", case / "网格" / "solid.npz"
     write_json(p, {"surface": str(case / "几何" / "surface.npz"), "size": h, "bodies": [b["name"]], "out": str(out)})
     r = call_gmsh(p, say, job, module="sim.mesh.wild")
+    trace.of(say).stage("wild", lambda q: q.curved(config.npz(out)), {"四面体": trace.count(sum(r["cells"].values())), "节点": trace.count(r["nodes"])}, cmd="TetWild", files=[f"网格/{p.name}"])
     return {"elements": sum(r["cells"].values()), "nodes": r["nodes"], "bodies": r["bodies"], "file": "solid.npz", "size": {b["name"]: h}}
 
 
@@ -685,6 +778,19 @@ def read_check(t: str, code=0) -> dict:
     return q
 
 
+def stuck(info, name, M) -> int:
+    """叶尖间隙有没有被堵死：叶片和机匣（轮毂）在几何里不相接，在网格里却连在一起的点有多少。只有零星几个的不算。"""
+    row = (info.get("blades") or {}).get(name)
+    if not row:
+        return 0
+
+    def at(k):
+        p = M["patches"].get(row["names"][k])
+        return np.unique(M["lab"][M["off"][p["start"]]:M["off"][p["start"] + p["n"]]]) if p else np.zeros(0, int)
+    k = sum(len(np.intersect1d(at("blade"), at(w))) for w, gap in (("hub", row["root"]), ("shroud", row["tip"])) if min(gap) > 0)
+    return k if k > 20 else 0
+
+
 def compare(case, info, spec, name, q, t):
     """三维网格和几何对一遍：总体积，每个边界的面积。粗网格会丢掉薄片，或者把一片面算给旁边的边界，checkMesh 查不出来。写进 q。"""
     import re
@@ -696,12 +802,17 @@ def compare(case, info, spec, name, q, t):
     have, want = fluent.areas(view.load(p)), {}
     for i, x in patches_of(info, spec, name).items():
         want[x] = want.get(x, 0) + info["faces"][i]["area"] * s * s
+    if wanted(spec, {"name": name}) in passage.WAY:      # 周期面放在哪里由那个软件自己定
+        for k in ("per1", "per2"):
+            want.pop(info["blades"][name]["names"][k], None)
     far = {x: have.get(x, 0) / a - 1 for x, a in want.items() if a > 0}
     v, b = re.search(r"Total volume = ([\d.eE+-]*\d)", t), next(b for b in info["bodies"] if b["name"] == name)
     vol = float(v[1]) / (b["volume"] * s**3) - 1 if v and b.get("volume") else 0.0
     cad = (case / "几何" / "model.brep").exists()                      # STL 的细碎起伏本来就会被抹平，只在差得多时提醒
     say_ = lambda x: f"比几何{'大' if x > 0 else '小'} {abs(x):.0%}"
     bad = ([f"体积{say_(vol)}"] if abs(vol) > (0.03 if cad else 0.1) else []) + [f"边界 {x} 的面积{say_(e)}" for x, e in sorted(far.items(), key=lambda k: -abs(k[1])) if abs(e) > (0.05 if cad else 0.2)][:4]
+    if stuck(info, name, view.load(p)):
+        bad.append("叶尖间隙有的地方被堵住了，叶片和对面的壁面连在了一起")
     if bad:
         q["amiss"] = "、".join(bad) + "，网格太粗，有的地方没有划准；把网格划细一点，或者换一种方法"
         q["ok"], q["problems"] = False, [q["amiss"], *(q.get("problems") or [])]

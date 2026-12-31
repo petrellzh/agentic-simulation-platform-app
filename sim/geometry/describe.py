@@ -111,11 +111,36 @@ def tri(path: Path) -> list[str]:
     return L
 
 
+def blade(path: Path) -> list[str]:
+    """叶片文件里有几排叶片，每排多少个、多大、有没有间隙。"""
+    from . import bladefile
+    if path.suffix.lower() in (".curve", ".crv"):
+        g = bladefile.groups(path)
+        return [f"{path.name}（曲线文件）：{len(g)} 条曲线，各有 {'、'.join(str(len(p)) for _, p in g[:12])} 个点。BladeGen 导出的叶片还要有 .inf 文件和 hub、shroud、profile 三个曲线文件，一起导入后用 load(\".inf 文件\")"]
+    q = bladefile.read(path, 1e-3)
+    L = [f"{path.name}（叶轮机械的叶片文件，{len(q['rows'])} 排叶片，尺寸已换算成 mm，转轴是 Z 轴）"]
+    for i, n in enumerate(q["rows"][:12]):
+        try:
+            q = bladefile.read(path, 1e-3, i + 1)
+        except api.GeometryError as e:
+            L.append(f"第 {i + 1} 排 {n}：{e}")
+            continue
+        P = np.concatenate([np.asarray(s, float) for s in q["sections"]])
+        r, gap = np.hypot(P[:, 0], P[:, 1]), lambda g: G(max(np.atleast_1d(g)))
+        L.append(f"第 {i + 1} 排 {n}：{q['count']} 个叶片，{len(q['sections'])} 个截面，叶片半径 {G(r.min())}～{G(r.max())}，轴向 {G(P[:, 2].min())}～{G(P[:, 2].max())}，"
+                 f"叶尖间隙 {gap(q['tip'])}，叶根间隙 {gap(q['root'])}" + (f"，转速 {q['rpm']:g} rpm" if q["rpm"] else ""))
+    h, s = (x if x.shape[1] == 2 else np.c_[x[:, 2], np.hypot(x[:, 0], x[:, 1])] for x in (np.asarray(q["hub"], float), np.asarray(q["shroud"], float)))
+    L.append(f"轮毂线半径 {G(h[:, 1].min())}～{G(h[:, 1].max())}，机匣线半径 {G(s[:, 1].min())}～{G(s[:, 1].max())}，轴向 {G(min(h[:, 0].min(), s[:, 0].min()))}～{G(max(h[:, 0].max(), s[:, 0].max()))}")
+    L.append(f"建一个叶片通道：fluid(\"air\", blade_row(load(\"{path.name}\"{', row=1' if len(L) > 3 else ''})))")
+    return L
+
+
 def main():
     p = Path(sys.argv[1]).resolve()
     api.M = api.Model(folder=p.parent, overrides={})
     try:
-        print("\n".join(cad(p) if p.suffix.lower() in (".step", ".stp", ".iges", ".igs", ".brep", ".brp") else tri(p)))
+        x = p.suffix.lower()
+        print("\n".join(cad(p) if x in (".step", ".stp", ".iges", ".igs", ".brep", ".brp") else blade(p) if x in (".geomturbo", ".inf", ".curve", ".crv") else tri(p)))
     except api.GeometryError as e:
         print(e)
         return 1

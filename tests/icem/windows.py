@@ -71,7 +71,7 @@ def scan():
     lnk.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["powershell", "-NoProfile", "-Command", f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}'); $s.TargetPath='{igg}'; $s.Save()"], check=True)
     x = seen("numeca")
-    check(x["found"] and not x["usable"] and Path(x["path"]) == igg, "靠开始菜单的快捷方式找到 NUMECA，并说明现在还不能用它划")
+    check(x["found"] and x["usable"] and Path(x["path"]) == igg, "靠开始菜单的快捷方式找到 NUMECA")
     check(find.right("icem", str(b.parent)) and find.right("icem", str(b / "icemcfd" / "win64_amd" / "bin" / "icemcfd.bat")) and not find.right("icem", str(disk / "Windows")), "指定位置：给上层文件夹、启动程序都行，给错了能认出来")
     shutil.rmtree(lnk.parent)
     for d in ("软件 备份", "zz1", "yy1"):

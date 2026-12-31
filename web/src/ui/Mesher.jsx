@@ -33,7 +33,7 @@ function Sketch({ kind }) {
 
 // 划网格之前的窗口：用户选工具、网格类型、方法和粗细。what 是 mesh 或 solve 时由用户自己打开，否则是 AI 停下来等用户选
 export default function Mesher({ what, onClose }) {
-  const pid = useS((s) => s.pid), q = useS((s) => s.agent.pending), ai = !what && q?.kind === "mesher" ? q : null, [o, setO] = useState(ai?.options || null), [v, setV] = useState(ai?.options.pick || null), [err, setErr] = useState(""), [busy, setBusy] = useState("");
+  const show = useS((s) => s.settings?.mesher_window), pid = useS((s) => s.pid), q = useS((s) => s.agent.pending), ai = !what && q?.kind === "mesher" ? q : null, [o, setO] = useState(ai?.options || null), [v, setV] = useState(ai?.options.pick || null), [err, setErr] = useState(""), [busy, setBusy] = useState("");
   const load = async (again) => {
     setBusy("scan"); setErr("");
     try { const r = await get(`${of(pid)}/meshers${again ? "?refresh=1" : ""}`); setO((old) => ({ ...r, ...(ai && old ? { why: old.why, pick: old.pick, error: old.error } : {}) })); setV((x) => x || r.pick); }
@@ -62,7 +62,8 @@ export default function Mesher({ what, onClose }) {
       {k?.methods.length > 0 && <><h3>划法</h3><div className="m-ways" role="radiogroup" aria-label="划法">{k.methods.map(([m, n, a]) => <label key={m} className={v.method === m ? "on" : ""}><input type="radio" name="way" checked={v.method === m} onChange={() => setV({ ...v, method: m })} /><span><b>{n}</b>{a && <small>{a}</small>}</span></label>)}</div></>}
       <div className="row0"><h3>粗细</h3><Seg small value={v.quality} items={[["coarse", "粗", "先看趋势，单元约 15 万以内"], ["medium", "中", "一般用这个，单元约几十万"], ["fine", "细", "出正式结果，单元可能上百万"]]} onChange={(quality) => setV({ ...v, quality })} />{o.size && <span className="mute sm">{v.quality === best.quality ? `按设置里写的整体尺寸 ${o.size} 划，换粗细后改为自动定` : "整体尺寸改为自动定"}</span>}</div>
       {o.note && <p className="mute sm">{o.note}</p>}
-      {v.tool === "icem" && <p className="mute sm">平台会写好脚本，在后台启动电脑里的 ICEM CFD 来划，不会弹出它的窗口；划完自动转成 OpenFOAM 的网格。需要它的许可证能正常使用。</p>}
+      {v.tool !== "open" && <div className="m-win"><label className="check"><input type="checkbox" checked={show !== false} onChange={(e) => post("/api/settings", { mesher_window: e.target.checked }).then((s) => set({ settings: s })).catch((x) => toast(x.message))} /><b>{`打开 ${t.name} 的窗口，看着它一步步做`}</b></label>
+        <p className="mute sm">{show !== false ? "它的窗口会自己打开，照平台写的脚本操作，每做完一步停一下；这里的“网格”页同时播放它的窗口，并画出每一步的网格。做的时候不要去点它，做完它会自己关上。" : "在后台做，不打开它的窗口，快几秒；“网格”页照样画出每一步。"}划完自动转成 OpenFOAM 的网格。需要它的许可证能正常使用。</p></div>}
     </div></Modal>;
 }
 
@@ -71,10 +72,10 @@ export function Programs() {
   const [list, setList] = useState(null), [busy, setBusy] = useState(""), [r, setR] = useState(null), say = useS((s) => s.trial), run = (n, f) => async () => { setBusy(n); try { await f(); } catch (e) { toast(e.message); } finally { setBusy(""); } };
   const scan = (again) => run("scan", async () => setList(await get(`/api/meshers${again ? "?refresh=1" : ""}`)));
   useEffect(() => { scan(false)(); }, []);
-  const test = run("test", async () => { setR(null); set({ trial: "" }); setR(await post("/api/meshers/test")); });
+  const test = (key) => run("test " + key, async () => { setR(null); set({ trial: "" }); setR({ key, ...await post("/api/meshers/test", { key }) }); });
   return <div className="solvers programs">{!list ? <div className="wait"><Spin /><span>正在查找</span></div> : list.map((p) => <div key={p.key} className="solver"><i className={p.usable ? "good-i" : "none-i"}>{p.usable ? <Check size={13} /> : p.found ? <Check size={13} /> : "–"}</i><div><div><b>{p.name}</b> <span className="mute sm">{p.version}</span></div><p className="mute sm">{p.found ? <>{p.path}{p.why && <><br />{p.why}</>}</> : p.why}</p>
-      <div className="row0">{p.usable && p.key === "icem" && <Btn small disabled={!!busy} onClick={test}>{busy === "test" ? <><Spin />正在试</> : "试一下"}</Btn>}<button className="link" disabled={!!busy} onClick={run("find", async () => { const x = await locate(p); if (x) setList(x); })}>{p.found ? "换一个位置" : "指定位置"}</button>{p.given && <button className="link mute" disabled={!!busy} onClick={run("find", async () => setList(await post("/api/meshers", { key: p.key, path: "" })))}>恢复自动查找</button>}</div>
-      {p.key === "icem" && busy === "test" && <p className="mute sm">{say || "准备两个小例子"}</p>}
-      {p.key === "icem" && r && !busy && <div className={"note " + (r.ok ? "fine" : "bad")}><div>{r.items.map((x) => <p key={x.name}><b>{x.name}：{x.ok ? "通过" : "没有通过"}</b>（{dur(x.seconds)}）{x.text}</p>)}{r.file && <p>脚本和日志已经打包，查原因时用得到：<code>{r.file}</code>{desktop && <button className="link" onClick={() => desktop.reveal(r.file)}>打开所在位置</button>}</p>}</div></div>}</div></div>)}
+      <div className="row0">{p.usable && <Btn small disabled={!!busy} onClick={test(p.key)}>{busy === "test " + p.key ? <><Spin />正在试</> : "试一下"}</Btn>}<button className="link" disabled={!!busy} onClick={run("find", async () => { const x = await locate(p); if (x) setList(x); })}>{p.found ? "换一个位置" : "指定位置"}</button>{p.given && <button className="link mute" disabled={!!busy} onClick={run("find", async () => setList(await post("/api/meshers", { key: p.key, path: "" })))}>恢复自动查找</button>}</div>
+      {busy === "test " + p.key && <p className="mute sm">{say || "准备一个小例子"}</p>}
+      {r?.key === p.key && !busy && <div className={"note " + (r.ok ? "fine" : "bad")}><div>{r.items.map((x) => <p key={x.name}><b>{x.name}：{x.ok ? "通过" : "没有通过"}</b>（{dur(x.seconds)}）{x.text}</p>)}{r.file && <p>脚本和日志已经打包，查原因时用得到：<code>{r.file}</code>{desktop && <button className="link" onClick={() => desktop.reveal(r.file)}>打开所在位置</button>}</p>}</div></div>}</div></div>)}
     <Btn small icon={RotateCw} disabled={!!busy} onClick={scan(true)}>{busy === "scan" && list ? "正在扫描" : "重新扫描"}</Btn></div>;
 }

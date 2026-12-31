@@ -1,5 +1,6 @@
 // 检查装好的软件：打开真正的窗口，像用户一样点按钮走完第一次使用、跑示例、出报告，截图，退出，再打开一次。Windows、Mac、Linux 通用，不需要大模型。
 // 用法：node tests/installed.mjs 程序位置 输出文件夹 [示例名…]     需要 Node 22 以上
+// 示例名后面可以写用哪个商业软件划，如 elbow:icem fan:numeca（要先放好测试替身）
 import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,7 +12,7 @@ fs.mkdirSync(out, { recursive: true }); fs.rmSync(data, { recursive: true, force
 // 用一段录音当话筒。Mac 上要人点系统的话筒授权，只直接检查识别
 const WAV = path.resolve(out, "voice.wav"), MIC = MAC ? [] : ["--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${WAV}%noloop`];
 fs.copyFileSync(path.join(import.meta.dirname, "语音.wav"), WAV);
-const ICEM = (process.env.ICEM || "").split(",").filter(Boolean);      // 哪几个示例在窗口里选 ICEM CFD（要先放好测试替身）
+const SOFT = { icem: "ICEM CFD", turbogrid: "TurboGrid", numeca: "NUMECA AutoGrid5" };
 const bad = [], rows = [], errs = [], say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a), check = (ok, what) => { say(ok ? "通过  " : "没通过", what); if (!ok) bad.push(what); return ok; };
 const until = async (f, s, step = 0.5) => { for (let t = 0; t < s; t += step) { const v = await f(); if (v) return v; await sleep(step); } return null; };
 
@@ -53,18 +54,40 @@ async function close() {
 }
 const project = (p) => api("GET", `/api/projects/${p}`), idle = async (p, s) => { let k = 0; const q = await until(async () => { const x = await project(p); if (!x.running && !x.agent.busy) return x; if (++k % 60 === 0) say("      ", JSON.stringify(x.progress ?? x.running).slice(0, 260)); return null; }, s, 1); if (!q) throw new Error(`${s} 秒还没做完`); return q; };
 
-async function example(n) {
+// 一张画面是不是真的有内容：缩小以后看亮度变化。全黑、全白都是 0
+const LOOK = `const look=(v,w,h)=>{const c=document.createElement("canvas");c.width=96;c.height=64;const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(v,0,0,96,64);const d=g.getImageData(0,0,96,64).data;let a=0,b=0;for(let i=0;i<d.length;i+=4){const x=(d[i]+d[i+1]+d[i+2])/3;a+=x;b+=x*x}a/=6144;return [w,h,Math.sqrt(Math.max(b/6144-a*a,0))]};`;
+// 正在划：商业软件的窗口有没有在平台里实时播放
+async function cast(n, tool, until_) {
+  let best = [0, 0, 0], taken = false;
+  while (!until_()) { const v = await js(LOOK + `const v=document.querySelector(".st-video video");return v&&v.videoWidth?look(v,v.videoWidth,v.videoHeight):null`).catch(() => null); if (v && v[2] > best[2]) best = v; if (v && v[2] > 8 && !taken) { taken = true; await shot(`${n}-${tool}-正在划`); desk(`${n}-${tool}-正在划`); } await sleep(0.4); }
+  check(best[2] > 8, `${n}：平台里实时播放 ${SOFT[tool]} 的窗口（${best[0]}×${best[1]}，亮度变化 ${best[2].toFixed(0)}）`);
+}
+// 划完：每一步都有画面；点时间轴能看那一步；商业软件的每一步都有截图
+async function steps(n, id, c, tool, replay) {
+  const S = (c.steps || []).filter((s) => s.state !== "skip"), none = S.filter((s) => !s.file).map((s) => s.title), url = (f) => `/api/projects/${id}/step/${encodeURIComponent(f)}?case=${encodeURIComponent(c.name)}`;
+  check(S.length > 2 && S.every((s) => s.state === "done") && none.length <= (tool ? 1 : 0), `${n}：划网格的 ${S.length} 步都有画面` + (none.length ? `（没有的：${none.join("、")}）` : ""));
+  if (tool) { const L = S.filter((s) => s.look), v = await js(LOOK + `const r=[];for(const u of ${JSON.stringify(L.map((s) => (s.image ? url(s.image) : "")))}){if(!u){r.push(0);continue}const b=await createImageBitmap(await (await fetch(u)).blob());r.push(look(b,b.width,b.height)[2])}return r`); check(L.length > 2 && v.every((x) => x > 8), `${n}：${SOFT[tool]} 的 ${L.length} 步都留下了窗口截图（亮度变化 ${v.map((x) => x.toFixed(0)).join("、")}）`); }
+  await click("网格", ".tabs button"); await sleep(1); const k = tool ? S.findIndex((s) => s.look && s.file) : Math.min(3, S.length - 2);
+  await js(`document.querySelectorAll(".st-bar .st")[${k}].click()`); check(await until(() => js(`return (document.querySelector(".st-cap")?.innerText||"").startsWith("第 ${k + 1} 步")&&!document.querySelector(".st-cap .spin")`), 30), `${n}：点时间轴，看第 ${k + 1} 步“${S[k].title}”`); await sleep(1); await shot(`${n}-第${k + 1}步`); await wide(`${n}-第${k + 1}步-大窗口`);
+  if (replay) { await click("从头回放", ".st-play"); check(await until(() => js(`return !!document.querySelector(".st.end.on")`), S.length * 12), `${n}：从头回放，最后停在成品网格`); } else await js(`document.querySelector(".st.end").click()`);
+}
+
+let played = false;
+async function example(name) {
+  const [n, tool] = name.split(":");
   const title = JSON.parse(fs.readFileSync(path.join(EX, n, "示例.json"), "utf8")).title, old = (await api("GET", "/api/projects")).map((p) => p.id);
   await click("新建项目"); await click(title, ".exs button");
   const p = await until(async () => (await api("GET", "/api/projects")).find((x) => !old.includes(x.id)), 20); if (!p) throw new Error("没有建出项目");
   await sleep(1); let q = await idle(p.id, 180); if (!check(q.case.status.geometry === "ok", `${title}：建出几何`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 800));
+  if (n === "fan" && tool) { await api("POST", `/api/projects/${p.id}/act`, { what: "geometry", params: { turn: -8 } }); q = await idle(p.id, 180); check(q.case.status.geometry === "ok" && q.case.params.turn.value === -8, `${title}：改参数，叶片少转 8°（测试替身划不好太斜的叶片）`); await api("POST", `/api/projects/${p.id}/act`, { what: "setup", changes: { run: { iterations: 120 } } }); await idle(p.id, 60); }
   await click("几何", ".tabs button"); await sleep(3); await shot(`${n}-几何`);
   await click("计算", ".tabs button"); await click("开始计算"); if (!check(await until(() => js("return !!document.querySelector('.mesher .m-tools')"), 60), `${title}：划网格之前弹出窗口，让用户选工具和网格类型`)) throw new Error((await text()).slice(-600));
-  const tools = await js("return [...document.querySelectorAll('.m-tool')].map((x)=>x.innerText.replace(/\\s+/g,' ')).join('；')"); say("       能选的工具：", tools); if (ICEM.includes(n)) { await click(await js("return [...document.querySelectorAll('.m-tool b')].map((x)=>x.innerText).find((x)=>x.startsWith('ICEM'))||'ICEM CFD'"), ".m-tool button"); await sleep(0.5); }
+  const tools = await js("return [...document.querySelectorAll('.m-tool')].map((x)=>x.innerText.replace(/\\s+/g,' ')).join('；')"); say("       能选的工具：", tools); if (tool) { await click(await js("return [...document.querySelectorAll('.m-tool b')].map((x)=>x.innerText).find((x)=>x.startsWith(" + JSON.stringify(SOFT[tool]) + "))||" + JSON.stringify(SOFT[tool])), ".m-tool button"); await sleep(0.5); }
   await shot(`${n}-选网格工具`); await wide(`${n}-选网格工具-大窗口`); const t0 = Date.now(); await click("确认，划网格并计算"); await sleep(1.5); await shot(`${n}-计算`);
-  q = await idle(p.id, 2400); const s = Math.round((Date.now() - t0) / 1000);
+  let over = false; const see = tool ? cast(n, tool, () => over) : null; q = await idle(p.id, 2400); over = true; await see; const s = Math.round((Date.now() - t0) / 1000);
   if (!check(q.case.run && q.case.status.solve === "ok", `${title}：算完，用了 ${s} 秒`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 1500));
-  if (ICEM.includes(n)) check(/ICEM CFD/.test(q.case.way) && Object.values(q.case.mesh.bodies).some((b) => b.mesher === "icem"), `${title}：网格是用选的 ICEM CFD 划的`);
+  if (tool) check(q.case.way.includes(SOFT[tool].replace("NUMECA ", "")) && Object.values(q.case.mesh.bodies).some((b) => b.mesher === tool), `${title}：网格是用选的 ${SOFT[tool]} 划的（${q.case.way}）`);
+  await steps(n, p.id, q.case, tool, !played); played = true;
   rows.push({ name: n, title, way: q.case.way, seconds: s, run: q.case.run, summary: await api("GET", `/api/projects/${p.id}/summary`) }); fs.writeFileSync(path.join(out, "结果.json"), JSON.stringify(rows, null, 1));
   await click("网格", ".tabs button"); await sleep(3); await shot(`${n}-网格`);
   await click("结果", ".tabs button"); await sleep(5); await shot(`${n}-结果`);

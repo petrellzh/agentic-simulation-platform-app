@@ -705,8 +705,8 @@ def region_types(fc: Path) -> dict:
     return {r: "solid" if "solid" in k else "fluid" for k, v in re.findall(r"(\w+)\s*\(([^()]*)\)", t) for r in v.split()}
 
 
-def _run(fc, steps, say, job, solver=None):
-    """依次运行。solver 是运行求解程序的函数 (cwd, 参数) -> 结果；返回最后一次求解的结果和提醒。"""
+def _run(fc, steps, say, job, solver=None, walk=None):
+    """依次运行。solver 是运行求解程序的函数 (cwd, 参数) -> 结果；walk 记下每一步以后网格的样子；返回最后一次求解的结果和提醒。"""
     res, notes, seen = None, [], {}
     for s in steps:
         d, a = parse(s)
@@ -734,7 +734,14 @@ def _run(fc, steps, say, job, solver=None):
         if not (cwd / "system" / "controlDict").exists() and not a[0].startswith("surface"):
             from .files import write_dict
             write_dict(cwd, "system/controlDict", {"application": a[0], "startFrom": "startTime", "startTime": 0, "stopAt": "endTime", "endTime": 1, "deltaT": 1, "writeControl": "timeStep", "writeInterval": 1})
-        code, tail = runtime.run(a, fc, log, job=job, check=False, sub=d)
+        on_line = None
+        if walk:
+            a, on_line = walk.before(cwd, a, s, d, log)
+        code, tail = runtime.run(a, fc, log, job=job, check=False, sub=d, on_line=on_line)
+        if on_line and not code:
+            settle(cwd)
+        if walk and not code:
+            walk.after(cwd, a, job)
         if code:
             why = runtime.explain(a[0], tail, code)
             if res is not None or a[0] in AFTER:                      # 算完以后的处理出错，不影响结果
@@ -771,8 +778,21 @@ def _copy(case: Path, fc: Path):
 
 
 def mesh(case: Path, raw: dict, say=None, job=None) -> dict:
-    """运行网格步骤，检查质量，做出几何视图。"""
-    say, job = say or (lambda s: None), job or runtime.Job()
+    """运行网格步骤，检查质量，做出几何视图。每一步以后网格的样子都记下来，给界面看。"""
+    from ..mesh.trace import Recorder
+    rec = Recorder(case, None, say)
+    try:
+        return _mesh(case, raw, rec, job or runtime.Job())
+    except SimError as e:
+        rec.fail(e)
+        raise
+    finally:
+        rec.close()
+
+
+def _mesh(case, raw, say, job):
+    from ..mesh import trace
+    from . import steps as W
     check(case, raw)
     steps = raw["steps"]
     todo, _ = split(steps)
@@ -784,7 +804,7 @@ def mesh(case: Path, raw: dict, say=None, job=None) -> dict:
     out.mkdir(parents=True)
     if (fc / "0.orig").exists() and not (fc / "0").exists() and not any(parse(s)[1][0] == "restore0" for s in steps):
         own(fc, fc, ["restore0"])
-    _run(fc, todo, say, job)
+    _run(fc, todo, say, job, walk=W.Walk(fc, say, todo, OWN, parse))
     base = fc / folder if folder else fc
     settle(base)
     if app == "chemFoam":                                             # 只算化学反应，没有空间网格：补一个单元，结果才有地方放
@@ -805,9 +825,21 @@ def mesh(case: Path, raw: dict, say=None, job=None) -> dict:
             shutil.copy2(p, keep / rel)
     write_json(out / "清单.json", sums(case))
     say("检查网格质量")
+    Ms = [] if trace.big(sum((p / n).stat().st_size for p in regs.values() for n in ("owner", "owner.gz") if (p / n).exists()) / 8) else [read_mesh(p) for p in regs.values()]
+    if not any(x["key"] not in ("have", "check") for x in say.steps):   # 自带网格
+        say.stage("have", (lambda p: W.draw(p, Ms)) if Ms else None, {"单元": sum(trace.cells(M) for M in Ms)})
+    say.begin("check", cmd="checkMesh", tool="checkMesh")
     info = geometry(case, base, regs)
     q = quality(case, base, regs, job)
     cells = sum(x["cells"] for x in q.values())
+
+    def worst(p):
+        k = W.room(p, Ms)
+        for M in Ms:
+            p.worst(M, k)
+        p.merge()
+    num = [x for x in q.values() if x.get("max_non_ortho") is not None]
+    say.stage("check", worst if Ms else None, {"单元": cells, "区域": len(regs) if len(regs) > 1 else None, **({"最大非正交角": f"{max(x['max_non_ortho'] for x in num):.3g}°", "最大偏斜": f"{max(x['max_skewness'] or 0 for x in num):.3g}"} if num else {}), "结论": "可以计算" if all(x.get("ok") for x in q.values()) else "有的指标超标，官方算例常有这种情况，一般照样能算"})
     m = {"cells": cells, "bodies": {k: {"cells": v["cells"], "mesher": next((parse(s)[1][0] for s in reversed(todo) if parse(s)[1][0] in ("blockMesh", "snappyHexMesh", "extrudeMesh", "cartesianMesh", "tetMesh", "pMesh", "foamyHexMesh", "foamyQuadMesh", "PDRblockMesh", "cartesian2DMesh", "extrude2DMesh") or parse(s)[1][0].endswith("ToFoam")), "已有的网格"), "size": None, "finest": None} for k, v in q.items()},
          "quality": q, "folder": folder, "free": True, "dim": info["dim"]}
     write_json(out / "info.json", m)

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 import time
@@ -139,7 +140,7 @@ def main():
         if len(told) <= 3:
             print(f"（注意：{n} 个点里有 {len(X)} 个不在模型里，值是 nan，例如 ({', '.join(f'{x:g}' for x in X[0])})）")
     Result.notice = staticmethod(notice)
-    ns = {"__name__": "analysis", "np": np, "case": case, "cases": cases, "chart": chart, "table": table, "figure": figure, "SimError": SimError}
+    ns = {"__name__": "analysis", "np": np, "math": math, "case": case, "cases": cases, "chart": chart, "table": table, "figure": figure, "SimError": SimError}
     ok = True
     try:
         if (d / "计算" / "run.json").exists():

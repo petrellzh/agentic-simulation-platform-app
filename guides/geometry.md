@@ -18,6 +18,13 @@ Python 脚本，用 CadQuery（变量 cq）建模，不需要 import。已经准
 - `around(物体)`：外流计算域，默认来流沿 +X。上游、下游、侧面的距离是物体最大尺寸的倍数，三维默认 5、10、5，二维默认 20、30、20，一般不用改；要改写 up、down、side、flow="-y"，up、down 不要比 side 小。二维、轴对称先写 dimension。
 - `naca("2412", chord=100, alpha=5)`：翼型轮廓点，前缘在原点。用 `cq.Workplane("XY").spline(naca(...)).close().extrude(1)` 变成实体。翼型、叶型这类光滑外形都用 spline，不要用 polyline：折线的棱角会让表面压力出现锯齿。
 - `imprint(形状, 工具形状)`：在形状表面印出一块区域（形状不变），这样同一个平面能分成两个名字，如芯片顶面的热源区。
+- 叶轮机械（风扇、压气机、涡轮、泵、水轮机的一排叶片）用 `blade_row`，返回一个叶片通道的流体域，转轴必须是 Z 轴，流动从进口到出口：
+  - `blade_row(hub, shroud, sections, blades=叶片数, tip=叶尖间隙)`：hub、shroud 是轮毂线、机匣线的 (z, r) 点，叶片前后都要留出 0.5～1 倍弦长，不够长就加 `extend=(0.5, 0.8)`（前、后各几倍弦长），会自动延长；sections 是从轮毂到机匣的叶型，至少两个截面，最外、最里的截面稍微伸出流道更好。tip、root 写一个数或 (前缘, 尾缘)
+  - 面会自动叫 inlet、outlet、hub、shroud、blade、per1、per2，不用再写 name；per1、per2 是两侧的周期面，边界会自动设好。改名用 names={"shroud": "casing"}
+  - 轴流叶片的截面用 `blade_section(r, chord=弦长, stagger=安装角, camber=折转角, thickness=0.1)`：角度从轴向量起，正的朝 +θ；前缘角 = 安装角 + 折转角/2，尾缘角 = 安装角 - 折转角/2。转子的叶片斜向和转动相反的方向：绕 +Z 正转（rpm 为正）的风扇、压气机、泵，stagger 和 camber 写负的
+  - 离心、混流叶轮用 `blade_angles(hub, shroud, le=((z,r) 轮毂处, (z,r) 机匣处), te=(…, …), beta={0: [前缘角, …, 尾缘角], 1: […]}, thickness=厚度)` 生成 sections，角度是和子午方向的夹角（手册上从圆周方向量的叶片角 β 要写成 90-β）。前缘放在流道转弯的地方，不要放在进口的直管里；从前缘到尾缘绕轴转过的角度一般是 90°～160°，结果里会写出来
+  - 导入的叶片文件：`blade_row(load("rotor.geomTurbo"))`，有几排叶片时 `load("stage.geomTurbo", row=2)`；BladeGen 的 .inf 要连同它的三个 .curve 一起导入。流道太长时也用 extend 截短
+  - 只有用 blade_row 建的通道，才能选 TurboGrid、AutoGrid5 来划
 
 ## 例子
 三维外流（汽车、球、建筑）：刚体不用声明成 solid，直接从流体里减掉
@@ -54,6 +61,21 @@ chip = cq.Workplane("XY").box(20, 20, 2, centered=(True, True, False)).translate
 fluid("air", cq.Workplane("XY").box(80, 220, 60, centered=(True, True, False)).translate((0, 20, -2)))
 solid("heatsink", fin); solid("chip", chip)
 name("inlet", "<Y", of="air"); name("outlet", ">Y", of="air"); name("chip_bottom", "<Z", of="chip"); name("duct", rest=True)
+```
+轴流风扇的一个叶片通道（绕 Z 轴 3000 rpm，设置里写 rotating: [{axis: [0,0,1], center: [0,0,0], rpm: 3000, walls: [hub, blade]}]）
+```python
+N, tip = param("N", 7, "叶片数"), param("tip", 1.0, "叶尖间隙")
+hub, shroud = [(-60, 50), (120, 50)], [(-60, 100), (120, 100)]
+sections = [blade_section(r, chord=c, stagger=-g, camber=-b, thickness=0.09)
+            for r, c, g, b in [(48, 44, 41, 16), (65, 46, 50, 11), (83, 48, 57.5, 8), (102, 50, 63, 6)]]
+fluid("air", blade_row(hub, shroud, sections, blades=N, tip=tip))
+```
+离心叶轮
+```python
+hub = [(-30, 20), (0, 20), (20, 24), (38, 40), (46, 62), (48, 90), (48, 150)]
+shroud = [(-30, 45), (0, 45), (15, 47), (28, 56), (36, 72), (40, 95), (40, 150)]
+sections = blade_angles(hub, shroud, le=((0, 20), (0, 45)), te=((48, 100), (40, 100)), beta={0: [-45, -40, -30], 1: [-62, -50, -30]}, thickness=2.0, stack="te")
+fluid("air", blade_row(hub, shroud, sections, blades=7, tip=0.5))
 ```
 用导入的零件做内流（STEP、IGES、STL 都行，管口要在平面上）：`cavity` 自动把管口封平，取出里面的空间，并打印每个开口的位置和直径
 ```python

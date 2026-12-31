@@ -7,6 +7,9 @@ from ..spec import body_size
 from .quantities import WALL
 
 
+VIEW = {"x": "+x", "y": "-y", "z": "+z"}
+
+
 def cut_axis(r):
     """三维切面的方向：切面要包含主流方向（没有进口时是重力方向），剩下的两个方向里切较薄的那个。"""
     L = np.ptp(np.array(r.info["bbox"]), axis=0)
@@ -26,6 +29,17 @@ def cut_axis(r):
     if main is None and r.spec.get("gravity"):
         main = int(np.abs(np.asarray(r.spec["gravity"], float)).argmax())
     return "xyz"[min((i for i in range(3) if i != main), key=lambda i: L[i])]
+
+
+def middle(r):
+    """中间切面：(切面, 视角, 怎么称呼)。正中间看不到什么的（离心叶轮），换成截面最大的地方。"""
+    from ..mesh.trace import half
+    ax, q = cut_axis(r), half(r.dir, r.info) if r.info.get("blades") else None
+    if q and q["at"] != 0.5:
+        (lo, hi), i = r.info["bbox"], q["axis"]
+        ax, at = "xyz"[i], lo[i] + (hi[i] - lo[i]) * q["at"]
+        return {"axis": ax, "at": round(at, 6)}, VIEW[ax], f"{ax} = {at:.4g} {r.unit} 的切面"
+    return {"axis": ax}, VIEW[ax], f"{ax} 方向中间切面"
 
 
 def near(r):
@@ -153,14 +167,14 @@ def views(r) -> list[dict]:
                 if k in f:
                     add(n, {"field": k})
         else:
-            ax = cut_axis(r)
-            cut, v = [{"axis": ax}], {"x": "+x", "y": "-y", "z": "+z"}[ax]
+            cut, v, at = middle(r)
+            cut = [cut]
             if "U" in f:
-                add(f"速度，{ax} 方向中间切面", {"field": "U", "slices": cut, "faces": "none"}, v)
+                add(f"速度，{at}", {"field": "U", "slices": cut, "faces": "none"}, v)
             if "T" in f:
                 s = [n for p in r.parts if p.kind == "solid" for n in p.patches]
                 add("固体表面温度" if s else "壁面温度", {"field": "T", "faces": s or "walls", "opacity": 1})
-                add(f"温度，{ax} 方向中间切面", {"field": "T", "slices": cut, "faces": "none"}, v)
+                add(f"温度，{at}", {"field": "T", "slices": cut, "faces": "none"}, v)
             elif "p" in f:
                 add("壁面压力", {"field": "p", "opacity": 1})
             if "U" in f:

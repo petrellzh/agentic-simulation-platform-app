@@ -11,6 +11,7 @@ import Setup from "./Case.jsx";
 import { Pick, Line } from "./Methods.jsx";
 import Result from "./Result.jsx";
 import { Report, Files } from "./Docs.jsx";
+import Steps, { useSteps } from "./Steps.jsx";
 
 const TABS = [["geometry", "几何", Box, "geometry"], ["setup", "设置", SlidersHorizontal, "setup"], ["mesh", "网格", Grid3x3, "mesh"], ["solve", "计算", Play, "solve"], ["result", "结果", LineChart, "solve"], ["report", "报告", FileText], ["files", "文件", Folder]];
 
@@ -29,13 +30,14 @@ export default function Work() {
 
 // 几何、网格、结果共用一个三维画布，切换页签不用重新创建
 function Space({ tab, c, pid, busy }) {
-  const el = useRef(), [v, setV] = useState(null), on = useRef({}), ready = tab === "geometry" ? c.geometry : tab === "mesh" ? c.mesh : c.run;
+  const el = useRef(), [v, setV] = useState(null), on = useRef({}), way = useSteps(c, pid), path = tab === "mesh" && (way.live || way.steps.length > 0), drawn = way.steps.some((s) => s.file), ready = tab === "geometry" ? c.geometry : tab === "mesh" ? (way.live ? drawn : c.mesh || drawn) : c.run;
   useEffect(() => { let x; try { x = new Viewer(el.current, { pick: (...a) => on.current.pick?.(...a), hover: (...a) => on.current.hover?.(...a) }); } catch (e) { toast("这台电脑的三维显示不可用：" + e.message); return; } setV(x); window.__viewer = x; return () => x.dispose(); }, []);
   const props = { v, c, pid, busy, on };
-  return <div className="space"><div className="stage"><div className="canvas" ref={el} style={{ visibility: ready ? "" : "hidden" }} />{v && ready && <Views v={v} c={c} tab={tab} />}
-    {!ready && <div className="center">{tab === "geometry" ? <Empty icon={Box} title={c.status.geometry === "failed" ? "几何没有建成" : "还没有几何"}>{c.errors.geometry || "在左边说清楚形状和尺寸，或者把 STEP、STL 文件拖进来"}</Empty> : tab === "mesh" ? <Empty icon={Grid3x3} title="还没有网格">{c.errors.mesh || (c.status.setup === "ok" ? "" : "先有几何和设置，才能划网格")}{c.status.setup === "ok" && <Btn main icon={Grid3x3} disabled={busy} onClick={() => remesh(c)}>划分网格</Btn>}</Empty> : <Empty icon={LineChart} title="还没有结果">{c.errors.solve || ""}{c.status.mesh === "ok" && <Btn main icon={Play} disabled={busy} onClick={() => remesh(c, "solve")}>开始计算</Btn>}</Empty>}</div>}
-    <div id="overlay" /></div>
-    {v && ready && (tab === "geometry" ? <Geometry {...props} /> : tab === "mesh" ? <Mesh {...props} /> : <Result {...props} />)}</div>;
+  return <div className={"space" + (path ? " with-steps" : "")}><div className="duo"><div><div className="stage"><div className="canvas" ref={el} style={{ visibility: ready ? "" : "hidden" }} />{v && ready && <Views v={v} c={c} tab={tab} />}
+    {!ready && path && way.live && <div className="center"><div className="wait"><Spin /><span>正在读取几何，马上开始划网格</span></div></div>}
+    {!ready && !(path && way.live) && <div className="center">{tab === "geometry" ? <Empty icon={Box} title={c.status.geometry === "failed" ? "几何没有建成" : "还没有几何"}>{c.errors.geometry || "在左边说清楚形状和尺寸，或者把 STEP、STL 文件拖进来"}</Empty> : tab === "mesh" ? <Empty icon={Grid3x3} title="还没有网格">{c.errors.mesh || (c.status.setup === "ok" ? "" : "先有几何和设置，才能划网格")}{c.status.setup === "ok" && <Btn main icon={Grid3x3} disabled={busy} onClick={() => remesh(c)}>划分网格</Btn>}</Empty> : <Empty icon={LineChart} title="还没有结果">{c.errors.solve || ""}{c.status.mesh === "ok" && <Btn main icon={Play} disabled={busy} onClick={() => remesh(c, "solve")}>开始计算</Btn>}</Empty>}</div>}
+    <div id="overlay" /></div><div id="cast" /></div></div>
+    {v && (path ? <Steps {...props} {...way}>{c.mesh && <Mesh {...props} />}</Steps> : ready && (tab === "geometry" ? <Geometry {...props} /> : tab === "mesh" ? <Mesh {...props} /> : <Result {...props} />))}</div>;
 }
 
 function Views({ v, c, tab }) {
@@ -95,7 +97,7 @@ export function Drawer({ title, value, lang, run, onClose, busy, hint }) {
 // 划网格之前先让用户选工具和网格类型；网格已经划好时，计算就直接开始
 const remesh = (c, what = "mesh") => (c.free || (what === "solve" && c.status.mesh === "ok") ? act(what) : set({ dialog: { kind: "mesher", what } }));
 function Mesh({ v, c, pid, busy, on }) {
-  const m = c.mesh, g = c.geometry, dark = useS((s) => s.dark), two = g.dim !== "3d", first = m.cut != null ? { axis: m.cut, at: 0.5, side: 1 } : null, [cut, setCut] = useState(first), [want, setWant] = useState(first), [groups, setGroups] = useState([]), [hidden, setHidden] = useState(new Set()), [load, setLoad] = useState(false), pack = useRef(null), seq = useRef(0);
+  const m = c.mesh, g = c.geometry, dark = useS((s) => s.dark), two = g.dim !== "3d", first = m.cut ? { ...m.cut, side: m.cut.axis === 1 ? -1 : 1 } : null, [cut, setCut] = useState(first), [want, setWant] = useState(first), [groups, setGroups] = useState([]), [hidden, setHidden] = useState(new Set()), [load, setLoad] = useState(false), pack = useRef(null), seq = useRef(0);
   on.current = {};
   useEffect(() => { const h = setTimeout(() => setWant(cut), 220); return () => clearTimeout(h); }, [cut]);
   useEffect(() => {

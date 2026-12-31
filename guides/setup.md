@@ -15,7 +15,7 @@
 | turbulence | 不写 = 按雷诺数自动选层流或 kOmegaSST。可以选 34 种：雷诺平均（kEpsilon、realizableKE、kOmegaSST、SpalartAllmaras、转捩、雷诺应力 LRR/SSG …）、SAS、分离涡（DES/DDES/IDDES）、大涡（WALE、Smagorinsky、dynamicKEqn …）、DNS。后三类要瞬态。清单和选法读专题 methods |
 | compressible | true：可压缩（马赫数 > 0.3、大压比、喷管） |
 | radiation | true：考虑辐射。各面 emissivity 默认 0.9 左右 |
-| rotating | [{axis, center, rpm, radius, from, to, walls: [跟着转的面]}]：稳态用旋转坐标系。from、to 是沿轴的范围 |
+| rotating | [{axis, center, rpm, radius, from, to, walls: [跟着转的面]}]：稳态用旋转坐标系。from、to 是沿轴的范围；不写 radius 就是整个流体一起转（叶片通道用）。rpm 的正负按右手螺旋，转向和叶片对不上时会提醒 |
 | sources | [{box: [[x,y,z],[x,y,z]] 或 cylinder 或 body, heat: W, momentum: [N/m³], porous}] |
 | mesh | {quality: coarse/medium/fine, size: 全局尺寸, bodies: {部件: {size, quality}}, refine: [{faces: [面], size}, {box: [[..],[..]], size}], layers: {n, first, ratio, y_plus, faces} 或 false}。用哪个工具、划哪种网格（mesher、kind）不在这里写，见网格说明 |
 | run | {iterations: 最大迭代数, tolerance: 残差, cores, time_limit: 秒} |
@@ -32,7 +32,7 @@
 - freestream：外流远场，velocity 写向量 [30, 0, 0]。三维外流的入口、出口、侧面可以用同一个名字统一设成它；二维有升力时上下边界用 symmetry，不用它
 - opening：敞开的大气边界（自然对流的开口），可进可出
 - wall：默认静止无滑移、绝热。可加 velocity（移动壁面向量）、rotate: {axis, center, rpm}、slip: true、roughness（米）
-- symmetry、periodic: {pair: 对面的名字}
+- symmetry、periodic: {pair: 对面的名字}。只取一圈里的一份（一个叶片通道、一个扇形）时，flow、mass_flow、力、扭矩、功率都是这一份的：流量要先除以份数再写，结果要乘以份数才是整圈的（结果摘要里的轴扭矩、轴功率已经是整圈的）
 热（流体壁面和固体外表面都能用，四选一）：temperature、heat_flux（W/m²，进入为正）、heat（该面总功率 W）、convection: {h: W/m²K, temperature: "25 C"}；另可加 emissivity
 部件接触面自动耦合，只能加 contact_resistance（m²K/W）
 结构：

@@ -103,6 +103,7 @@ class Model:
     overrides: dict = field(default_factory=dict)
     folder: Path = Path(".")
     notes: list = field(default_factory=list)
+    blades: list = field(default_factory=list)                       # 叶片排（blades.Blades），划网格的软件要用原始数据
 
 
 M = Model()
@@ -132,6 +133,8 @@ def param(name: str, value: float, note: str = "", lo=None, hi=None):
 
 
 def _norm(shape, label):
+    if isinstance(shape, dict) and "sections" in shape:               # load("叶片.geomTurbo") 直接当流体域用
+        shape = blade_row(shape)
     if isinstance(shape, (Mesh, Domain)):
         return shape
     if isinstance(shape, cq.Assembly):
@@ -186,10 +189,11 @@ def name(label, *select, on=None, near=None, where=None, of=None, body=None, res
     M.rules.append({"label": _name_ok(label), "select": select, "on": on, "near": near, "where": where, "of": of})
 
 
-def load(file, *, cap=False, repair=False, angle=35.0, unit=None):
+def load(file, *, cap=False, repair=False, angle=35.0, unit=None, row=1):
     """读入文件夹里的几何文件。STEP、IGES、BREP 返回 CadQuery 对象（按文件自带单位换算成毫米）；STL、OBJ、PLY、3MF 返回三角网格（只有 3MF 自带单位，也换算成毫米）。
     cap=True 把三角网格上的开口封起来（例如血管、管道的两端），封口面会单独成片，可以再起名。
-    repair=True 修补有破洞、自相交、几个零件互相穿插的三角网格，包成一个封闭表面；写成数字就是允许的偏差（几何单位）。"""
+    repair=True 修补有破洞、自相交、几个零件互相穿插的三角网格，包成一个封闭表面；写成数字就是允许的偏差（几何单位）。
+    叶片文件 .geomTurbo、BladeGen 的 .inf 返回一排叶片的数据，交给 blade_row；文件里有几排时用 row=2 选第二排。.curve 返回点。"""
     p = (M.folder / "输入" / file) if (M.folder / "输入" / file).exists() else (M.folder / file)
     if not p.exists():
         have = [f.name for f in (M.folder / "输入").glob("*")] if (M.folder / "输入").exists() else []
@@ -208,7 +212,14 @@ def load(file, *, cap=False, repair=False, angle=35.0, unit=None):
     if ext in (".stl", ".obj", ".ply", ".3mf"):
         from . import surface
         return surface.read(p, cap=cap, angle=angle, repair=repair)
-    _bad(f"还不支持 {ext} 文件。支持 STEP、IGES、BREP、STL、OBJ、PLY、3MF")
+    if ext in (".geomturbo", ".inf"):
+        from . import bladefile
+        return bladefile.read(p, UNITS[M.unit], row)
+    if ext in (".curve", ".crv"):
+        from . import bladefile
+        g = [[tuple(q) for q in x.tolist()] for _, x in bladefile.groups(p)]
+        return g[0] if len(g) == 1 else g or _bad(f"{file} 里没有读到点")
+    _bad(f"还不支持 {ext} 文件。支持 STEP、IGES、BREP、STL、OBJ、PLY、3MF，叶片的 geomTurbo、inf、curve")
 
 
 def openings(shape):
@@ -337,6 +348,100 @@ def naca(code="0012", chord=100.0, n=80, alpha=0.0, closed=True):
     return [tuple(q) for q in pts @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])]
 
 
+def blade_row(hub, shroud=None, sections=None, blades=None, tip=None, root=None, extend=None, names=None):
+    """叶轮机械的一排叶片：返回一个叶片通道的流体域，接着写 fluid("air", ...)。转轴必须是 Z 轴。
+    hub、shroud  轮毂线、机匣线，(z, r) 点，从进口到出口；叶片前后各留 0.5～1 倍弦长
+    sections     叶型，从轮毂到机匣至少两个截面，每个是一圈 (x, y, z) 点。用 blade_section、blade_angles 生成，也可以自己给
+    blades       叶片数；tip、root 是叶片和机匣、轮毂之间的间隙，写一个数或 (前缘, 尾缘)
+    也可以直接用导入的叶片文件：blade_row(load("rotor.geomTurbo"), tip=0.3)
+    extend=(1, 1.5)  通道只取叶片前后这么多倍的子午弦长（不够长时顺着延长）；不写就用整条线，文件里有几排叶片时取到相邻叶片中间
+    各个面自动起名 inlet、outlet、hub、shroud、blade、per1、per2；names={"shroud": "casing"} 改名。
+    per1、per2 是周期面：边界写 type: periodic、pair、axis: [0, 0, 1]、angle: 360/叶片数。"""
+    from . import blades as B
+    q = dict(hub) if isinstance(hub, dict) else {"hub": hub, "shroud": shroud, "sections": sections, "count": blades, "tip": 0, "root": 0, "rpm": None, "label": "Blade 1", "other": []}
+    q.update({k: v for k, v in (("shroud", shroud), ("sections", sections), ("count", blades), ("tip", tip), ("root", root)) if v is not None})
+    if any(q.get(k) is None for k in ("hub", "shroud", "sections", "count")):
+        _bad("blade_row 要给 hub、shroud、sections、blades 四样，或者一个 load() 读进来的叶片文件")
+    h, s = B.trim(q["hub"], q["shroud"], q["sections"], extend, q.get("other") or [])
+    b = B.Blades(h, s, q["sections"], q["count"], q["tip"], q["root"], q.get("label") or "Blade 1", q.get("rpm"))
+    w = b.solid()
+    M.blades.append(b)
+    M.notes.extend(b.notes)
+    label = {**B.NAMES, **(names or {})}
+    for k in ("inlet", "outlet", "hub", "shroud", "per1", "per2", "blade"):
+        M.rules.append({"label": _name_ok(label[k]), "select": None, "on": None, "near": None, "where": lambda f, k=k: b.which(f.p) == k, "of": None})
+    b.names, b.volume = label, B.volume(w.val())
+    M.notes.append(f"叶片通道：{b.count} 个叶片，取其中一个通道。{label['per1']} 绕 Z 轴转 {360 / b.count:g}° 就是 {label['per2']}，边界写 {label['per1']}: {{type: periodic, pair: {label['per2']}, axis: [0, 0, 1], angle: {360 / b.count:g}}}" + (f"；文件里的转速是 {b.rpm:g} rpm" if b.rpm else ""))
+    return w
+
+
+def blade_section(r, chord, stagger, camber=0.0, thickness=0.1, te=0.01, z=0.0, theta=0.0, shape=None, n=60):
+    """轴流叶片在半径 r 处的叶型，返回一圈点。chord 弦长；stagger 安装角，从轴向量起（度），正的朝 +θ 方向；camber 折转角（度），圆弧中弧线：前缘角 = 安装角 + 折转角/2，尾缘角 = 安装角 - 折转角/2。
+    thickness、te 是最大厚度、尾缘厚度占弦长的比例，厚度分布用 NACA 四位数的，也可以用 shape=[(x, 半厚), …] 自己给（都是占弦长的比例，x 从 0 到 1）。z、theta 是弦长中点的位置（积叠线）。"""
+    x = (1 - np.cos(np.linspace(0, np.pi, n))) / 2
+    h = np.interp(x, *np.array(shape, float).T) if shape is not None else 5 * thickness * (0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4)
+    h = h + x * te / 2 if shape is None else h
+    e, f = float(h[-1]), math.radians(camber)
+    if abs(f) > 1e-6:
+        R = 0.5 / math.sin(f / 2)
+        a = np.arcsin(np.clip((0.5 - x) / R, -1, 1))
+        y = np.sign(R) * np.sqrt(np.maximum(R * R - (x - 0.5) ** 2, 0)) - R * math.cos(f / 2)
+    else:
+        a, y = 0 * x, 0 * x
+    up, lo = np.c_[x - h * np.sin(a), y + h * np.cos(a)], np.c_[x + h * np.sin(a), y - h * np.cos(a)]
+    q = np.linspace(np.pi / 2, -np.pi / 2, 9)[1:-1] + a[-1]            # 圆尾缘
+    end = np.c_[x[-1] + e * np.cos(q), y[-1] + e * np.sin(q)] if e > 1e-6 else np.zeros((0, 2))
+    p = (np.concatenate([lo[1:], end[::-1], up[::-1]]) - [0.5, 0]) * chord / (1 + e)
+    g = math.radians(stagger)
+    zz, tt = z + p[:, 0] * math.cos(g) - p[:, 1] * math.sin(g), math.radians(theta) + (p[:, 0] * math.sin(g) + p[:, 1] * math.cos(g)) / r
+    return [tuple(map(float, v)) for v in np.c_[r * np.cos(tt), r * np.sin(tt), zz]]
+
+
+def blade_angles(hub, shroud, le, te, beta, thickness, stack=None, rake=0.0, spans=(0, 0.25, 0.5, 0.75, 1), n=60):
+    """按叶片角生成叶型，离心、混流、轴流都能用，返回 sections。
+    le、te     前缘、尾缘的位置 (轮毂处, 机匣处)：写 (z, r) 点，或者沿流道长度的比例，如 le=(0.25, 0.25)
+    beta       叶片角（度），和子午方向的夹角，正的朝 +θ：一个列表 [前缘, …, 尾缘]，或 {0: 轮毂处的列表, 1: 机匣处的列表}
+    thickness  叶片厚度（垂直叶片，几何单位）：一个数，或 (轮毂处, 机匣处)
+    stack      "le" 前缘对齐在同一个角度，"te" 尾缘对齐；不写就对齐半径大的那一边（离心叶轮是尾缘，向心涡轮是前缘），那里流道窄，歪一点就很斜。
+               rake 是对齐的那条边从轮毂到机匣再偏多少度"""
+    from . import blades as B
+    ch = B.Channel(hub, shroud)
+    at = lambda v, j: float(v[j]) if np.isscalar(v[j]) else float(ch.find([tuple(v[j])])[0][0])
+    if stack is None:
+        r = [float(np.mean([ch.at(np.array([at(v, j)]), np.array([float(j)]))[0, 1] for j in (0, 1)])) for v in (le, te)]
+        stack = "te" if r[1] > 1.1 * r[0] else "le"
+    b = beta if isinstance(beta, dict) else {0: beta, 1: beta}
+    b = {float(k): np.atleast_1d(np.asarray(v, float)) for k, v in b.items()}
+    ks = sorted(b)
+    th = thickness if isinstance(thickness, (list, tuple)) else (thickness, thickness)
+    out = []
+    for s in spans:
+        t = np.linspace(at(le, 0) * (1 - s) + at(le, 1) * s, at(te, 0) * (1 - s) + at(te, 1) * s, 801)
+        zr = ch.at(t, np.full(len(t), float(s)))
+        m = np.r_[0, np.cumsum(np.linalg.norm(np.diff(zr, axis=0), axis=1))]
+        ang = np.array([np.interp(m / m[-1], np.linspace(0, 1, len(b[k])) if len(b[k]) > 1 else [0], b[k]) for k in ks])
+        ang = np.radians([np.interp(s, ks, c) for c in ang.T])
+        g = np.tan(ang) / zr[:, 1]
+        th0 = np.r_[0, np.cumsum((g[1:] + g[:-1]) / 2 * np.diff(m))]
+        th0 = th0 - (th0[-1] if stack == "te" else 0) + math.radians(rake) * s
+        L = np.r_[0, np.cumsum(np.diff(m) / np.cos((ang[1:] + ang[:-1]) / 2))]        # 沿叶片的长度
+        T = th[0] * (1 - s) + th[1] * s
+        if T <= 0 or T > 0.4 * L[-1]:
+            _bad(f"叶片厚度 {T:g} 不对，叶片长 {L[-1]:.4g}")
+        d = np.unique(np.r_[T * (1 - np.cos(np.linspace(0, np.pi / 2, 14))), np.linspace(T, L[-1] - T / 2, n), L[-1] - T / 2 * (1 - np.cos(np.linspace(0, np.pi / 2, 9)))])
+        h = T / 2 * np.where(d < T, np.sqrt(np.maximum(1 - ((T - d) / T) ** 2, 0)), np.where(d > L[-1] - T / 2, np.sqrt(np.maximum(1 - ((d - L[-1] + T / 2) / (T / 2)) ** 2, 0)), 1))
+        q = np.interp(d, L, m)
+        f = lambda v: np.interp(q, m, v)
+        side = []
+        for k in (1, -1):
+            mm = q - k * h * np.sin(f(ang))
+            tt = np.interp(mm, m, t) + (mm - np.clip(mm, m[0], m[-1])) / ch.length
+            p = ch.at(tt, np.full(len(tt), float(s)))
+            side.append(B.xyz(p, f(th0) + k * h * np.cos(f(ang)) / p[:, 1]))
+        out.append([tuple(map(float, v)) for v in np.concatenate([side[0][1:], side[1][::-1][1:]])])
+    return out
+
+
 def around(shape, up=None, down=None, side=None, flow="x", ref=None):
     """外流场的计算域：把物体包在长方体里（二维时是同样厚度的矩形，要先写 dimension(2)）。up、down、side 是上游、下游、侧面的距离，单位是物体特征尺寸 ref（默认取最大边长）的倍数；不写时三维是 5、10、5，二维是 10、20、15。返回 CadQuery 长方体。"""
     if isinstance(shape, Mesh):
@@ -357,4 +462,4 @@ def around(shape, up=None, down=None, side=None, flow="x", ref=None):
     return cq.Workplane("XY").box(*map(float, s)).translate(tuple(map(float, c)))
 
 
-PUBLIC = dict(cq=cq, np=np, math=math, unit=unit, dimension=dimension, param=param, fluid=fluid, solid=solid, name=name, load=load, naca=naca, around=around, imprint=imprint, cavity=cavity)
+PUBLIC = dict(cq=cq, np=np, math=math, unit=unit, dimension=dimension, param=param, fluid=fluid, solid=solid, name=name, load=load, naca=naca, around=around, imprint=imprint, cavity=cavity, blade_row=blade_row, blade_section=blade_section, blade_angles=blade_angles)

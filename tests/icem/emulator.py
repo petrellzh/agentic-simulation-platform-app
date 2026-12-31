@@ -5,6 +5,7 @@ Tcl 只开放 8.4 版有的功能，写错的命令、漏掉的步骤、对不�
 
     fake(目录, 版本)                 做一个假的安装文件夹，返回它的路径；也可以运行 python emulator.py fake 目录 v252
     icemcfd -batch -script x.tcl     由假的启动程序来调用
+    icemcfd -script x.tcl            同上，另外开一个窗口，把几何、块、网格画出来
 """
 import math
 import os
@@ -104,12 +105,24 @@ def read_tin(path):
 
 # ---------------------------------------------------------------- 命令
 class Icem:
-    def __init__(self, root):
+    def __init__(self, root, window=False):
         self.root = root
+        self.cv = None
+        self.seen = {"surface": False, "curve": True, "TRI_3": True, "QUAD_4": True}
         self.geo = self.blk = self.mesh = None
         self.fams, self.curves, self.boco = [], {}, {}
         self.log = open("emulator.log", "w", encoding="utf-8")
-        t = self.t = tkinter.Tcl()
+        if window:
+            t = self.t = tkinter.Tk()
+            t.title(f"ICEM CFD {Path(root).name} : (stand-in for tests)")
+            t.geometry("900x620+40+40")
+            self.cv = tkinter.Canvas(t, bg="#9db4d6", highlightthickness=0)
+            self.cv.pack(fill="both", expand=True)
+            t.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))        # 用户关掉窗口：真的 ICEM 也就退出了
+            t.update()
+            managed(t)
+        else:
+            t = self.t = tkinter.Tcl()
         for c in NEW:
             t.eval(f"catch {{rename {c} {{}}}}")
         t.eval("rename incr sim__incr\nproc incr {v {n 1}} {upvar 1 $v x; if {![info exists x]} {error \"can't read \\\"$v\\\": no such variable\"}; set x [expr {$x+$n}]}")
@@ -118,6 +131,47 @@ class Icem:
                 t.createcommand("sim__" + n, self._wrap(n))
                 t.eval(f"proc {n} args {{set r [eval [linsert $args 0 sim__{n}]]; if {{[lindex $r 0]}} {{error [lindex $r 1]}}; lindex $r 1}}")
         t.createcommand("exit", self._exit)
+
+    # -------------------------------------------------- 窗口
+    def ic_view(self, what, *a):
+        if what not in ("home", "front", "back", "top", "bottom", "left", "right", "isometric"):
+            raise Bad(f"ic_view {what}")
+        self._draw()
+
+    def ic_visible(self, kind, what, on):
+        if kind not in ("geometry", "unstruct", "family") or on not in ("0", "1"):
+            raise Bad(f"ic_visible {kind} {what} {on}")
+        self.seen[what] = on == "1"
+
+    def _draw(self):
+        if self.cv is None:
+            return
+        self.cv.delete("all")
+        L, color = [], "#103060"
+        if self.mesh:
+            M, color = self.mesh, "#0a5c2c"
+            off, lab, X = M["off"], M["lab"], M["points"]
+            ids = np.concatenate([np.arange(q["start"], q["start"] + q["n"]) for q in M["patches"].values()])
+            for i in ids[:: len(ids) // 2500 + 1]:
+                q = lab[off[i]:off[i + 1]]
+                L.append(X[np.r_[q, q[0]]])
+        elif self.blk and self.blk["blocks"]:
+            L = [self._path(e) for e in self._cache()["edges"]]
+        elif self.geo:
+            L = [p for _, p in self.curves.values()]
+            if self.seen["surface"]:
+                L += [p[np.r_[q, q[0]]] for _, p, t, _ in self.geo["surfaces"].values() for q in t[:: len(t) // 300 + 1]]
+        if not L:
+            return
+        a = np.concatenate(L)
+        R = np.array([[0.82, 0.57, 0], [-0.25, 0.36, 0.9]])
+        lo, hi = (a @ R.T).min(0), (a @ R.T).max(0)
+        w, h = max(self.cv.winfo_width(), 300), max(self.cv.winfo_height(), 200)
+        s = 0.86 * min(w / max(hi[0] - lo[0], 1e-9), h / max(hi[1] - lo[1], 1e-9))
+        for p in L:
+            q = (p @ R.T - (lo + hi) / 2) * s
+            self.cv.create_line(*np.c_[w / 2 + q[:, 0], h / 2 - q[:, 1]].ravel().tolist(), fill=color)
+        self.cv.create_text(12, 12, anchor="nw", text=f"{len(L)} lines", fill="#203040")
 
     def _wrap(self, n):
         f = getattr(self, n)
@@ -597,6 +651,33 @@ class Icem:
         export(a)
 
 
+def managed(t):
+    """虚拟屏幕上没有窗口管理器，窗口少了“正常显示”的标记，截屏的程序会当它不存在；这里补上。"""
+    if os.name == "nt" or sys.platform == "darwin":
+        return
+    import ctypes
+    import ctypes.util
+    try:
+        X = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+    except OSError:
+        return
+    X.XOpenDisplay.restype = ctypes.c_void_p
+    X.XInternAtom.restype = ctypes.c_ulong
+    X.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    X.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    X.XFlush.argtypes = X.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    d = X.XOpenDisplay(None)
+    if d:
+        a, v = X.XInternAtom(d, b"WM_STATE", 0), (ctypes.c_long * 2)(1, 0)
+        w, root, up, kids, n = t.winfo_id(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p(), ctypes.c_uint()
+        X.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_void_p] * 4
+        while X.XQueryTree(d, w, ctypes.byref(root), ctypes.byref(up), ctypes.byref(kids), ctypes.byref(n)) and up.value not in (0, root.value):
+            w = up.value                                              # 一直找到最外面那个窗口
+        X.XChangeProperty(d, w, a, a, 32, 0, v, 2)
+        X.XFlush(d)
+        X.XCloseDisplay(d)
+
+
 def behind(P, T, of) -> float:
     """这个面背后的那一片有多厚：从几个三角形的中心往外射线，取中位数；背后是空的就是无穷大。"""
     a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
@@ -719,14 +800,19 @@ if __name__ == "__main__":
     roots = [k for k in os.environ if re.fullmatch(r"AWP_ROOT\d{3}", k) and Path(os.environ[k], "icemcfd").is_dir()]
     if not roots or not any(k.startswith("ICEMCFD_ROOT") for k in os.environ):
         sys.exit()                                                    # 真的启动程序缺了这两个环境变量也是不声不响地退出
-    if args[:2] != ["-batch", "-script"] or len(args) != 3 or " " in args[2]:
-        sys.exit("usage: icemcfd -batch -script file")
+    window = args[:1] != ["-batch"]
+    if args[0 if window else 1:-1] != ["-script"] or " " in args[-1]:
+        sys.exit("usage: icemcfd [-batch] -script file")
+    if window and os.environ.get("EMU_NOWIN"):                        # 装作打不开窗口
+        sys.exit("cannot open display")
     if os.environ.get("EMU_LICENSE") == "fail":
         print("ANSYS LICENSE MANAGER ERROR: Failover feature 'ANSYS ICEM CFD' is not available. Could not check out a license.")
         sys.exit(1)
     if w := os.environ.get("EMU_WAIT"):                               # 装作启动得很慢
         import time
         time.sleep(float(w))
-    text = Path(args[2]).read_text(encoding="utf-8")
+    text = Path(args[-1]).read_text(encoding="utf-8")
     old_tcl(text)
-    Icem(os.environ[roots[0]]).t.eval(text)
+    if k := os.environ.get("EMU_CLOSE"):                              # 装作用户在某一步关掉了窗口
+        text = text.replace(f'sim_step {k}\n', "exit\n")
+    Icem(os.environ[roots[0]], window).t.eval(text)

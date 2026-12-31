@@ -16,11 +16,11 @@ from pathlib import Path
 from .. import config
 from ..config import MAC, WIN
 
-# 名字: (界面上的叫法, 厂商, 现在能不能用它划)
+# 名字: (界面上的叫法, 厂商, 从哪一版起能用；空的就是都能用)
 PROGRAMS = {
-    "icem": ("ICEM CFD", "Ansys", True),
-    "turbogrid": ("TurboGrid", "Ansys", False),
-    "numeca": ("NUMECA AutoGrid5", "Cadence（原 NUMECA）", False),
+    "icem": ("ICEM CFD", "Ansys", ""),
+    "turbogrid": ("TurboGrid", "Ansys", "2023 R2"),
+    "numeca": ("NUMECA AutoGrid5", "Cadence（原 NUMECA）", ""),
 }
 EXAMPLE = {"icem": r"D:\ANSYS Inc\v231", "turbogrid": r"D:\ANSYS Inc\v231", "numeca": r"C:\NUMECA_SOFTWARE\fine171"} if WIN else {"icem": "/usr/ansys_inc/v231", "turbogrid": "/usr/ansys_inc/v231", "numeca": "/opt/numeca/fine171"}
 SKIP = {"windows", "$recycle.bin", "system volume information", "recovery", "perflogs", "winsxs", "node_modules", "proc", "sys", "dev", "run", "snap", "boot"}
@@ -28,9 +28,18 @@ _lock, _seen = threading.Lock(), None
 
 
 def release(root: Path) -> str:
-    """v231 -> 2023 R1。"""
-    m = re.fullmatch(r"v(\d\d)(\d)", root.name.lower())
-    return f"20{m[1]} R{m[2]}" if m else ""
+    """版本文件夹的名字换成版本号：v231 -> 2023 R1，fine171 -> 17.1。"""
+    n = root.name.lower()
+    if m := re.fullmatch(r"v(\d\d)(\d)", n):
+        return f"20{m[1]} R{m[2]}"
+    if m := re.match(r"fine\D*(\d{1,2})(\d)(?!\d)", n) or re.match(r"(?:fine|fidelity)\D*(\d+)(?:\D(\d+))?", n):
+        return ".".join(filter(None, m.groups()))
+    return ""
+
+
+def _order(root: Path) -> list:
+    """比新旧用：版本号里的数字。"""
+    return [int(x) for x in re.findall(r"\d+", release(root) or root.name)]
 
 
 def _file(*names):
@@ -203,7 +212,7 @@ def _own(key, given: str):
                 return q, e
         return (p.parent, p) if key != "icem" else None
     every = {str(q): (q, e) for q in [*_roots(p), *p.parents] if (e := exe(q))}
-    return max(every.values(), key=lambda x: release(x[0]) or x[0].name, default=None)      # 指定的是上层文件夹时，用里面最新的版本
+    return max(every.values(), key=lambda x: _order(x[0]), default=None)      # 指定的是上层文件夹时，用里面最新的版本
 
 
 def right(key, given: str) -> bool:
@@ -242,12 +251,13 @@ def scan(refresh=False) -> list:
             if n in PROGRAMS and p and (r := _own(n, p)):
                 own[n] = (str(r[0]), r[1])
         out = []
-        for n, (name, vendor, can) in PROGRAMS.items():
-            every = sorted(got[n].items(), key=lambda x: (release(Path(x[0])) or Path(x[0]).name), reverse=True)      # 装了几个版本时用最新的
+        for n, (name, vendor, since) in PROGRAMS.items():
+            every = sorted(got[n].items(), key=lambda x: _order(Path(x[0])), reverse=True)      # 装了几个版本时用最新的
             r = own.get(n) or (every[0] if every else None)
-            ver = (release(Path(r[0])) or (m[1] if (m := re.search(r"fine\w*?(\d+)", Path(r[0]).name, re.I)) else "")) if r else ""
-            why = "" if r and can else "已经找到，但现在还不能用它划网格" if r else f"指定的位置里没有找到 {name}：{given[n]}" if given.get(n) else f"{name} 没有 Mac 版，要在装了它的 Windows 或 Linux 电脑上用" if MAC else "这台电脑里没有找到"
-            out.append({"key": n, "name": name, "vendor": vendor, "found": bool(r), "usable": bool(r) and can, "version": ver, "path": str(r[1]) if r else "", "root": r[0] if r else "", "why": why, "given": given.get(n) or "", "all": [{"root": a, "version": release(Path(a))} for a, _ in every]})
+            ver = release(Path(r[0])) if r else ""
+            old = bool(r and since and ver and ver < since)
+            why = f"装的是 {ver}，还不能导出通用的 CGNS 网格，要用 {since} 或更新的版本" if old else "" if r else f"指定的位置里没有找到 {name}：{given[n]}" if given.get(n) else f"{name} 没有 Mac 版，要在装了它的 Windows 或 Linux 电脑上用" if MAC else "这台电脑里没有找到"
+            out.append({"key": n, "name": name, "vendor": vendor, "found": bool(r), "usable": bool(r) and not old, "version": ver, "path": str(r[1]) if r else "", "root": r[0] if r else "", "why": why, "given": given.get(n) or "", "all": [{"root": a, "version": release(Path(a))} for a, _ in every]})
         _seen = (given, out)
         return [dict(x) for x in out]
 

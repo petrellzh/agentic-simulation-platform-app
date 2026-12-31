@@ -31,6 +31,7 @@ from ..config import write_json
 from ..pack import pack
 from . import api, guard, surface
 from .api import Domain, GeometryError, Mesh
+from .blades import volume as blade_volume
 
 KIND = {0: "plane", 1: "cylinder", 2: "cone", 3: "sphere", 4: "torus", 5: "bezier", 6: "spline", 7: "revolution", 8: "extrusion", 9: "offset", 10: "other"}
 
@@ -495,7 +496,7 @@ def build(folder: Path):
         P, T = np.concatenate(P), np.concatenate(T)
         q3 = P[T]
         side = T if M.dim == "3d" else np.concatenate([(f.t if f.bodies[0] == n else f.t[:, ::-1]) + o for f, o in zip(fs, np.cumsum([0] + [len(f.p) for f in fs])) if f.name != "front_back"])
-        vol = sum(q.Volume() for q in mine) if mine else abs(float(np.einsum("ij,ij->i", q3[:, 0], np.cross(q3[:, 1], q3[:, 2])).sum() / 6))
+        vol = sum(blade_volume(q) if M.blades else q.Volume() for q in mine) if mine else abs(float(np.einsum("ij,ij->i", q3[:, 0], np.cross(q3[:, 1], q3[:, 2])).sum() / 6))
         for h in holes.get(i, []):
             vol -= abs(h.volume())
         b = {"name": n, "kind": kind, "pieces": len(mine) or 1, "volume": vol, "bbox": [P.min(0).tolist(), P.max(0).tolist()], "min_gap": thickness(P, side), "area": float(sum(f.area for f in fs)), "source": "cad" if mine else "mesh"}
@@ -665,6 +666,16 @@ def save(M, out, parts, faces, edges, bodies, lo, hi, notes):
     lines = np.concatenate(segs) if segs else np.zeros((0, 3))
     info = {"unit": M.unit, "scale": api.UNITS[M.unit], "dim": M.dim, "bbox": [lo.tolist(), hi.tolist()], "bodies": bodies, "faces": [f.info() for f in faces],
             "edges": [{k: v for k, v in e.items() if k != "e"} for e in edges], "order": order, "params": M.params, "notes": sorted(set(notes), key=notes.index)}
+    keep = {}
+    for b in M.blades:                                                # 叶片排的原始数据。形状后来又改过的不存：和几何对不上了
+        i = next((i for i, (n, kind, _) in enumerate(M.bodies) if kind == "fluid" and n not in keep and abs(bodies[i]["volume"] / b.volume - 1) < 1e-3), None)
+        if i is not None:
+            keep[M.bodies[i][0]] = {**b.data(M.unit), "names": b.names, "lead": b.lead()}
+    info["blades"] = {k: {"count": v["count"], "sections": len(v["sections"]), "tip": v["tip"], "root": v["root"], "rpm": v["rpm"], "names": v["names"], "lead": v["lead"]} for k, v in keep.items()}
+    if keep:
+        write_json(out / "blades.json", keep)
+    else:
+        (out / "blades.json").unlink(missing_ok=True)
     write_json(out / "faces.json", info)
     (out / "view.bin").write_bytes(pack({"kind": "geometry", "unit": M.unit, "dim": M.dim, "bbox": [lo.tolist(), hi.tolist()]}, {"position": P, "normal": N, "index": T, "face": F, "lines": lines}))
 

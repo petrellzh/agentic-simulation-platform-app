@@ -963,7 +963,7 @@ class Result:
         if isinstance(time, str):
             m = re.search(r"-?\d+\.?\d*(?:[eE][-+]?\d+)?", time)
             if not m:
-                raise SimError(f"时刻 {time} 看不懂，写数字")
+                raise SimError(f"时刻 {time} 看不懂，写数字" + (f"。{time} 是面的名字：看一个面上的最大、最小、平均，用 r.report(场, [\"{time}\"])" if time in self.faces() else ""))
             time = float(m[0])
         if isinstance(time, Frame) or isinstance(time, (int, np.integer)) and (time < 0 or not self.timed):
             if not -n <= time < n:
@@ -1175,21 +1175,22 @@ class Result:
 
     # ---- 面积分
     def on(self, f, faces, time=None):
-        """面上的分布：{"x": 面心坐标（几何单位）, "area": 面积 m², "value": 值}。"""
+        """面上的分布：{"x": 面心坐标（几何单位）, "area": 面积 m², "normal": 法向, "value": 值}。矢量的 value 是大小，三个分量在 "vector" 里。"""
         a, c = self._split(f)
+        more = lambda v: {"vector": v} if v.ndim == 2 and v.shape[1] == 3 and c is None else {}
         i = self._t(time)
         for p in self.foam:
             n = p.pick(faces)
             if n and a in p.available():
                 x, s, v = p.on(a, n, self.times[i])
-                return {"x": x / self.scale, "area": np.linalg.norm(s, axis=1) * self.per(p), "value": self.scalar(v, c), "normal": s / np.maximum(np.linalg.norm(s, axis=1, keepdims=True), 1e-300)}
+                return {"x": x / self.scale, "area": np.linalg.norm(s, axis=1) * self.per(p), "value": self.scalar(v, c), "normal": s / np.maximum(np.linalg.norm(s, axis=1, keepdims=True), 1e-300), **more(v)}
         if self.struct and self.struct.pick(faces) and not self.struct.two:
             q = self.struct.surface(self.struct.pick(faces), a, self.key(self.struct, i))
             X = np.concatenate([g["points"][g["tris"]] for g in q])
             V = np.concatenate([self.scalar(g["values"], c)[g["tris"]].mean(1) for g in q])
             w = np.cross(X[:, 1] - X[:, 0], X[:, 2] - X[:, 0])
             A = np.linalg.norm(w, axis=1)
-            return {"x": X.mean(1), "area": A / 2 * self.scale**2, "value": V, "normal": w / np.maximum(A[:, None], 1e-300)}
+            return {"x": X.mean(1), "area": A / 2 * self.scale**2, "value": V, "normal": w / np.maximum(A[:, None], 1e-300), **more(np.concatenate([g["values"][g["tris"]].mean(1) for g in q]))}
         raise SimError(f"没有找到面 {faces} 上的 {f}。现有的面：{'、'.join(self.faces())}")
 
     def per(self, p=None):

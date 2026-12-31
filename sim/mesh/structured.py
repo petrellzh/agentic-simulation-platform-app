@@ -12,7 +12,7 @@ from .. import config
 from ..config import SimError, max_cells
 from ..foam import runtime
 from ..foam.files import read_mesh, write_dict
-from . import blocks, sizing, spacing
+from . import blocks, sizing, spacing, trace
 from .snappy import _direction, stub
 
 
@@ -114,8 +114,11 @@ def block_mesh(case, name, N, names, say, job) -> dict:
     for f in ("fvSchemes", "fvSolution"):
         stub(work, f"system/{f}")
     say(tell(N, name))
+    rec = trace.of(say)
+    rec.begin("fill", name, cmd="blockMesh", files=[f"网格/{work.name}/system/blockMeshDict"])
     runtime.run(["blockMesh"], work, job=job)
     M = read_mesh(work / "constant" / "polyMesh")
+    rec.stage("fill", lambda p: p.volume(M) if not N.one else p.front(M), {"单元": trace.count(N.info["cells"]), "形状": "全部是六面体"})
     config.remove(work / "constant" / "polyMesh")
     if M["patches"].get("unlabelled", {}).get("n"):
         raise SimError(f"{name}：有 {M['patches']['unlabelled']['n']} 个外表面没有对上几何的面，请改选非结构化网格")
@@ -127,6 +130,7 @@ def mesh(case, info, spec, body, h, plan, refine, layers, region, say, job):
     from . import plan as P_
     n = body["name"]
     N = net(case, info, spec, body, plan, layers, refine)
+    trace.net(trace.of(say), case, n, N, info)
     M = block_mesh(case, n, N, P_.patches_of(info, spec, n), say, job)
     nc = P_.adopt(case, info, spec, n, M, region)
     return {"cells": nc, "mesher": "blocks", **result(N)}
@@ -147,7 +151,9 @@ def planar(case, info, spec, plan, regions, how, say, job) -> dict:
     for b in regions:
         n = b["name"]
         lay = P_.layer_spec(info, spec, b, plan[n])
+        P_._start(case, info, spec, plan, [b], P_.MESHERS[how][1], trace.WAYS["icem-hexa" if how == "icem" else "blocks"], say)
         N = net(case, info, spec, b, plan[n], lay, P_.refinements(info, spec, b, plan[n]["size"]))
+        trace.net(trace.of(say), case, n, N, info)
         tag = {**{i: f"e{i}" for i in names}, spacing.BACK: "back", spacing.FRONT: "front"}
         M = icem.hexa(case, info, spec, n, N, tag, say, job) if how == "icem" else block_mesh(case, n, N, tag, say, job)
         pts, quads, lines, tags = flatten(M)

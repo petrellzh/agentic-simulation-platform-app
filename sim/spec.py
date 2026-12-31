@@ -248,6 +248,8 @@ def normalize(raw: dict, info: dict) -> dict:
         _turbulence(s, info, kinds, note)
         _drive(s, info, kinds)
         _sides(s, info, note)
+        _sector(s, info, note)
+        _turning(s, info, note)
     # 网格、数值、运行
     m = s.get("mesh") or {}
     m = {"quality": m} if isinstance(m, str) else m
@@ -445,6 +447,31 @@ def _material(m, kind, mats, ref, body, phys):
     return out
 
 
+def _facing(info, n, b, w):
+    """周期边界的转角、平移有正有负：从这一面到配对的面是正的，两侧正好相反。按几何定符号，写反了、两侧写成一样的都改过来；对不上就说明。
+    OpenFOAM 只有在两侧网格的面积几乎一样时才会自己改转角的符号，靠不住。"""
+    def middle(name):
+        q = [f for f in (info["faces"] if info["dim"] == "3d" else info["edges"]) if f["name"] == name]
+        a, c = np.array([f.get("area") or f.get("length") or 0 for f in q], float), np.array([[*f["center"], 0, 0][:3] for f in q], float)
+        return (a[:, None] * c).sum(0) / max(a.sum(), 1e-300)
+    p, q = middle(n), middle(b["pair"])
+    if b.get("axis") and b.get("angle"):
+        k, o = np.array(b["axis"], float), np.array(b.get("center", [0, 0, 0]), float)
+        k, a, d = k / np.linalg.norm(k), math.radians(abs(b["angle"])), p - o
+        go = {s: o + d * math.cos(a) + np.cross(k, d) * math.sin(s * a) + k * np.dot(k, d) * (1 - math.cos(a)) for s in (1, -1)}
+        key, what = "angle", f"绕 axis 转 {abs(b['angle']):g}°"
+    elif b.get("offset"):
+        go = {s: p + s * np.array(b["offset"], float) for s in (1, -1)}
+        key, what = "offset", f"平移 {[round(x, 6) for x in b['offset']]}"
+    else:
+        return
+    s = min(go, key=lambda x: np.linalg.norm(go[x] - q))
+    off, L = np.linalg.norm(go[s] - q), max(np.linalg.norm(p - q), 1e-300)
+    if off > 0.05 * L:
+        raise SimError(f"{w}：{n} {what}以后，和 {b['pair']} 还差 {off:.3g}（两个面的中心相距 {L:.3g}）。检查 {'axis、center、angle' if key == 'angle' else 'offset'} 有没有写错")
+    b[key] = s * abs(b["angle"]) if key == "angle" else [s * x for x in b["offset"]]
+
+
 def _boundaries(raw, avail, kinds, phys, info, note, s):
     dens = is_density(s)
     out = {}
@@ -452,6 +479,15 @@ def _boundaries(raw, avail, kinds, phys, info, note, s):
         raise SimError("boundaries 应该是 面名: {type: ...} 的形式")
     everything = {f["name"] for f in (info["faces"] if info["dim"] == "3d" else info["edges"])}
     raw = dict(raw)
+    for d in ((info.get("blades") or {}) if info["dim"] == "3d" else {}).values():      # 叶片通道的两侧：没写就是周期面，转轴没写就补上
+        a, b = d["names"]["per1"], d["names"]["per2"]
+        if a in avail and b in avail and a not in raw and b not in raw:
+            raw[a] = "periodic"
+            note.append(f"{a}、{b} 是叶片通道的两侧，自动设成周期边界")
+        for n, m in ((a, b), (b, a)):
+            q = {"type": raw[n]} if isinstance(raw.get(n), str) else raw.get(n)
+            if isinstance(q, dict) and str(q.get("type", "")).lower() in ("periodic", "cyclic") and "offset" not in q:
+                raw[n] = {"pair": m, "axis": [0, 0, 1], "center": [0, 0, 0], "angle": 360 / d["count"], **q}
     for n, b in list(raw.items()):                                    # 周期边界只写一侧就够
         if isinstance(b, dict) and str(b.get("type", "")).lower() in ("periodic", "cyclic") and b.get("pair") and b["pair"] not in raw:
             raw[b["pair"]] = {**b, "pair": n, **({"offset": [-num(x) for x in b["offset"]]} if b.get("offset") else {})}
@@ -537,6 +573,9 @@ def _boundaries(raw, avail, kinds, phys, info, note, s):
             for k in ("offset", "axis", "center"):
                 if k in b:
                     b[k] = vec(b[k], f"{w}.{k}")
+            if b.get("angle"):
+                b["angle"] = num(b["angle"], f"{w}.angle")
+            _facing(info, n, b, w)
         if ty in ("fixed",):
             dirs = [k for k in "xyz" if k in b]
             b = {k: v for k, v in b.items() if k not in "xyz"} | {"dirs": [k for k in dirs if b[k]] if dirs else ["x", "y", "z"]}
@@ -573,6 +612,36 @@ def _rotating(r, i, kinds):
     out["walls"] = _aslist(r.get("walls"))
     out["body"] = r.get("body")
     return out
+
+
+def _sector(s, info, note):
+    """只取了一圈里的一份：流量写的是这一份的，很容易把整圈的流量直接写上去。"""
+    if info["dim"] != "3d":
+        return
+    for body in (b["name"] for b in info["bodies"] if b["kind"] == "fluid"):
+        mine = {f["name"] for f in info["faces"] if body in f["bodies"]}
+        turn = next((abs(b["angle"]) for n, b in s["boundaries"].items() if n in mine and b["type"] == "periodic" and b.get("angle")), None)
+        k = round(360 / turn) if turn else 0
+        if k < 2 or abs(k * turn - 360) > 0.1:
+            continue
+        for n, b in s["boundaries"].items():
+            for q, u in (("flow", "m³/s"), ("mass_flow", "kg/s")):
+                if n in mine and b["type"] in ("inlet", "outlet") and isinstance(b.get(q), (int, float)):
+                    note.append(f"只算一圈里的 1/{k}，{n} 的 {q}: {b[q]:g} 是这一份的流量，相当于整圈 {b[q] * k:.4g} {u}。如果 {b[q]:g} 本来是整圈的流量，要改成 {b[q] / k:.4g}")
+
+
+def _turning(s, info, note):
+    """叶片通道：按转速和进口流量算出气流相对前缘的方向，和叶片角度差得太多、反过来转却对得上时，提醒转向可能写反了。"""
+    for body, d in (info.get("blades") or {}).items():
+        q = d.get("lead")
+        z = next((z for z in s["rotating"] if d["names"]["blade"] in z["walls"] and abs(z["axis"][2]) > 0.99 * float(np.linalg.norm(z["axis"]))), None)
+        V = inlet_speed(s, info, body).get(d["names"]["inlet"])
+        if not (q and z and V and z["rpm"]):
+            continue
+        u = z["rpm"] * 2 * math.pi / 60 * math.copysign(1, z["axis"][2]) * q["r"] * info["scale"]
+        now, back = (math.degrees(math.atan2(w, V * q["ratio"])) - q["angle"] for w in (-u, u))
+        if abs(now) > 30 and abs(back) < abs(now) - 20:
+            note.append(f"注意：转向可能写反了。按现在的 rpm: {z['rpm']:g}，气流相对叶片前缘偏 {abs(now):.0f}°；写成 {-z['rpm']:g} 只偏 {abs(back):.0f}°。如果是涡轮的转子，也可能是进口没有写预旋")
 
 
 def _porous(p, w):
@@ -738,8 +807,8 @@ def reynolds(s, info, body):
         if b.get("rotate"):
             U = max(U, abs(b["rotate"]["rpm"]) * 2 * math.pi / 60 * np.ptp(np.array(info["bbox"]), axis=0).max() / 2 * info["scale"])
     for r in s["rotating"]:
-        if r.get("radius"):
-            U = max(U, abs(r["rpm"]) * 2 * math.pi / 60 * r["radius"] * info["scale"])
+        R = r.get("radius") or max([d["lead"]["r"] for d in (info.get("blades") or {}).values() if d.get("lead")], default=0)      # 整个通道一起转时，取叶片中间的半径
+        U = max(U, abs(r["rpm"]) * 2 * math.pi / 60 * R * info["scale"])
     ext = is_external(info, s)
     bs = body_size(info, s)
     if s["reference"].get("length"):

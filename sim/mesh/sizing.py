@@ -114,7 +114,7 @@ class Tets:
         return self.V * np.mean(9.0 / z**3)
 
 
-def gaps(case, info, body, behind=False):
+def gaps(case, info, body, behind=False, n=9):
     """每个面到同一流体域里对面壁的距离（中位数）：从面上撒点沿内法向射线。返回 面编号 -> 距离。
     behind 时往外射，量的是面背后那一片（翅片、隔板）有多厚；背后是空的就没有这一项。"""
     import pyvista as pv
@@ -127,7 +127,7 @@ def gaps(case, info, body, behind=False):
     T, F = T[keep].copy(), F[keep]
     fl = np.array([flip[i] for i in F])
     T[fl] = T[fl][:, ::-1]
-    n, a, _ = _tri(P, T)
+    nor, a, _ = _tri(P, T)
     poly = pv.PolyData(P, np.c_[np.full(len(T), 3), T].ravel())
     loc = vtk.vtkStaticCellLocator()
     loc.SetDataSet(poly)
@@ -140,13 +140,13 @@ def gaps(case, info, body, behind=False):
         i = np.flatnonzero(F == f["id"])
         if not len(i) or not a[i].sum():
             continue
-        k = i[rng.choice(len(i), 9, p=a[i] / a[i].sum())]
-        r, s = np.sqrt(rng.random((9, 1))), rng.random((9, 1))
+        k = i[rng.choice(len(i), n, p=a[i] / a[i].sum())]
+        r, s = np.sqrt(rng.random((n, 1))), rng.random((n, 1))
         q = P[T[k]]
         p = (1 - r) * q[:, 0] + r * (1 - s) * q[:, 1] + r * s * q[:, 2]
         hit = []
-        for j in range(9):
-            if loc.IntersectWithLine(p[j] + way * n[k[j]] * 1e-5 * L, p[j] + way * n[k[j]] * 2 * L, 1e-9 * L, t, x, pc, sub, cid):
+        for j in range(n):
+            if loc.IntersectWithLine(p[j] + way * nor[k[j]] * 1e-5 * L, p[j] + way * nor[k[j]] * 2 * L, 1e-9 * L, t, x, pc, sub, cid):
                 hit.append(float(np.linalg.norm(np.array(x) - p[j])))
         if hit:
             out[f["id"]] = float(np.median(hit))
@@ -195,7 +195,7 @@ def plan(case, info, spec, body, quality="medium", base=None, max_level=6):
         slab = None
     if slab:
         ext = np.delete(ext, thin)
-    want = np.full(len(items), np.inf)
+    want, most = np.full(len(items), np.inf), np.full(len(items), np.inf)          # most：整体放粗时也不能超过的尺寸
     for i, f in enumerate(items):
         fid = f["face"] if two else f["id"]
         if slab and f["name"] in cut:
@@ -225,33 +225,56 @@ def plan(case, info, spec, body, quality="medium", base=None, max_level=6):
     else:
         h = float(ext.min()) / q["base"] if not solid else float(max(ext.min() / q["base"], ext.max() / q["long"]))
         h = min(h, ext.max() / 10)
+        row = (info.get("blades") or {}).get(body)
+        if row:                                                       # 叶片通道：外形很大，流道可能很窄，按流道的平均宽度、高度定
+            at = lambda *k: [i for i, f in enumerate(items) if f["name"] in [row["names"][x] for x in k]]
+            A = lambda *k: sum(items[i]["area"] for i in at(*k))
+            h = min(h, min(b["volume"] / A("per1"), 2 * b["volume"] / A("hub", "shroud")) / q["base"])
+            thick = gaps(case, info, body, behind=True, n=99)
+            for i in at("hub", "shroud"):                             # 只看窄不窄：流道线拐弯处很小的圆角，不代表整个面
+                want[i] = gap.get(items[i]["id"], np.inf) / q["gap"]
+            for i in at("blade"):                                     # 叶片厚度方向要有几格，不然形状就走样了
+                want[i] = min(want[i], thick.get(items[i]["id"], np.inf) / {"coarse": 3.5, "medium": 5, "fine": 8}[quality])
+                most[i] = gap.get(items[i]["id"], np.inf) / 3.2       # 叶尖间隙里不到三格时，有的地方会被堵死
         if want.min() < h and not solid:                              # 主体尺寸不比最密处大太多
             h = min(h, max(np.quantile(want[np.isfinite(want)], 0.25) * 4 if np.isfinite(want).any() else h, h / 3))
     if slab:
         h = min(h, 1.5 * float(slab))                                 # 单元不能太扁
     if base:
         h = float(base)
+    for i, f in enumerate(items if not two else []):                  # 弯的周期面密一级，转过去以后两侧的面才对得严
+        if f["name"] in cut and f["kind"] != "plane" and spec["boundaries"][f["name"]]["type"] == "periodic":
+            want[i] = min(want[i], 0.55 * h)
+            pair = spec["boundaries"][f["name"]].get("pair")          # 两侧要一样密
+            both = [j for j, g in enumerate(items) if g["name"] in (f["name"], pair)]
+            want[both] = want[both].min()
     want = np.clip(want, h / 2**max_level, h)
+    if (info.get("blades") or {}).get(body):                          # 网格只能逐级减半：取最接近的一级。总是往密里取的话，单元全花在叶尖间隙里
+        want = h / 2 ** np.round(np.log2(h / want))
     area = np.array([f["length"] if two else f["area"] for f in items])
     vol = b["volume"] / (b["bbox"][1][2] - b["bbox"][0][2]) if two else b["volume"]
     cap = q["budget2" if two else "budget"]
     tet = solid and not two
     m = spec.get("mesh") or {}
     layers = 0 if m.get("layers", "auto") in (False, 0, None) else {"coarse": 2, "medium": 4, "fine": 7}[quality]
+    wall = np.array([0 if f["name"] in cut and spec["boundaries"][f["name"]]["type"] == "periodic" else 1 for f in items])
     est = Tets(P, T, F, items, want, b, max((spec.get("mesh") or {}).get("growth", 1.2), 1.05) - 1, two) if tet else None
 
     def count(s):
-        hh, w = h * (1 if base else s), np.maximum(want * s, h * s / 2**max_level)
+        hh, w = h * (1 if base else s), np.minimum(np.maximum(want * s, h * s / 2**max_level), most)
         if tet:
             return est(hh, s, h * s / 2**max_level)
         if two:
             return vol / hh**2 + (area * 5 * np.maximum(1 / w - 1 / hh, 0)).sum()
         e = hh / 2 ** np.ceil(np.maximum(np.log2(hh / w) - 0.15, 0))   # snappy 只能逐级减半，实际尺寸比想要的更密
-        return vol / hh**3 + (area * (4 + layers) * np.maximum(1 / e**2 - 0.5 / hh**2, 0)).sum()
+        return vol / hh**3 + (area * (4 + layers * wall) * np.maximum(1 / e**2 - 0.5 / hh**2, 0)).sum()
+    if np.isfinite(most).any():                                       # 叶尖间隙里的单元省不掉，不占预算
+        cap += (area * (4 + layers) / most**2).sum()
     s = 1.0
     while count(s) > cap and s < 64:                                  # 超预算就整体放粗
         s *= 1.1
+    cells = int(count(s))
     h = h * (1 if base else s)
-    want = np.minimum(want * s, h)
+    want = np.minimum(np.minimum(want * s, h), most)
     return {"size": h, "faces": {(i if two else items[i]["id"]): float(w) for i, w in enumerate(want)} if not two else {info["edges"].index(items[i]): float(w) for i, w in enumerate(want)},
-            "external": external, "body_box": [x.tolist() for x in bs[0]] if external else None, "body_cell": L / q["body"] * s if external else None, "coarsened": s if s > 1.05 else None, "estimate": int(count(s))}
+            "external": external, "body_box": [x.tolist() for x in bs[0]] if external else None, "body_cell": L / q["body"] * s if external else None, "coarsened": s if s > 1.05 else None, "estimate": cells}

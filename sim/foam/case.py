@@ -837,7 +837,9 @@ def _zones(fc, R, spec, info):
             return None
         acts.extend([{"name": f"{name}Set", "type": "cellSet", "action": "new", **q}, {"name": name, "type": "cellZoneSet", "action": "new", "source": "setToCellZone", "set": f"{name}Set"}])
         return name
-    every = {"box": [(np.array(info["bbox"][0]) - 1).tolist(), (np.array(info["bbox"][1]) + 1).tolist()]}
+    lo, hi = (np.array(x, float) for x in info["bbox"])
+    far = 10 * float(np.linalg.norm(hi - lo))                         # 整个区域都算：叶片通道的周期面由划网格的软件定，网格会伸到几何的外框以外
+    every = {"box": [(lo - far).tolist(), (hi + far).tolist()]}
     for i, z in enumerate(spec["rotating"]):
         if z.get("body") and z["body"] != R.name or R.kind != "fluid":
             continue
@@ -847,7 +849,7 @@ def _zones(fc, R, spec, info):
             zone = box(f"rotating{i}", {"cylinder": [(c + ax * z["from"]).tolist(), (c + ax * z["to"]).tolist(), z["radius"]]})
         else:
             zone = box(f"rotating{i}", every)
-        still = [n for n in R.patches if n not in z["walls"] and R.bc[n]["type"] in ("wall", "interface")]
+        still = [n for n in R.patches if n not in z["walls"] and R.types[n] not in ("empty", "wedge")]      # 旋转区碰到的进出口、周期面也要写进来（OpenFOAM 不把 cyclicAMI 当成耦合面），否则那里的流量会被清零
         mrf[f"MRF{i}"] = {"cellZone": zone, "active": True, "nonRotatingPatches": still, "origin": (c * s).tolist(), "axis": ax.tolist(), "omega": Raw(f"constant {z['rpm'] * 2 * math.pi / 60:.10g};")}
     for i, q in enumerate(spec["sources"]):
         if q.get("body", R.name) != R.name:

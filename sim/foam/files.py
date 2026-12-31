@@ -181,16 +181,21 @@ def there(p: Path) -> bool:
     return p.exists() or p.with_name(p.name + ".gz").exists()
 
 
-def points(folder: Path):
-    b = data(folder / "points")
+def points(folder: Path, older=()):
+    b = data(_latest(folder, older, "points"))
     h, p = _split(b)
     return read_list(b, p, h, "s", 3)[0]
 
 
-def read_mesh(folder: Path):
-    """读 polyMesh：points、面（offsets, labels）、owner、neighbour、patches。"""
-    pts = points(folder)
-    b = data(folder / "faces")
+def _latest(folder: Path, older, name) -> Path:
+    """某个文件最近一次写在哪里：没有变过的文件不会重写，要到前面的文件夹里找。"""
+    return next((d / name for d in (folder, *older) if there(d / name)), folder / name)
+
+
+def read_mesh(folder: Path, older=()):
+    """读 polyMesh：points、面（offsets, labels）、owner、neighbour、patches。older: 缺的文件依次到这些文件夹里找。"""
+    pts = points(folder, older)
+    b = data(_latest(folder, older, "faces"))
     h, p = _split(b)
     if h["cls"] == "faceCompactList":
         off, p = read_list(b, p, h, "l")
@@ -212,11 +217,11 @@ def read_mesh(folder: Path):
         off, lab = np.r_[0, np.cumsum(ln)], np.array(b" ".join(rows).split(), int)
     res = []
     for n in ("owner", "neighbour"):
-        b = data(folder / n)
+        b = data(_latest(folder, older, n))
         h, p = _split(b)
         res.append(read_list(b, p, h, "l")[0])
     res[1] = res[1][res[1] >= 0]                                      # cfMesh 给边界上的面也写了邻居：-1
-    return {"points": np.array(pts), "off": np.array(off), "lab": np.array(lab), "owner": np.array(res[0]), "neighbour": np.array(res[1]), "patches": read_boundary(folder / "boundary")}
+    return {"points": np.array(pts), "off": np.array(off), "lab": np.array(lab), "owner": np.array(res[0]), "neighbour": np.array(res[1]), "patches": read_boundary(_latest(folder, older, "boundary"))}
 
 
 def read_boundary(path: Path):

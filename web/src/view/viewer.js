@@ -12,6 +12,7 @@ export const PARTS = ["#8fa3b5", "#e39a6b", "#6cc0ab", "#e3bd62", "#d998b8", "#7
 export const LINES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
 export const VIEWS = { iso: [[1, -1.3, 0.8], [0, 0, 1]], "+x": [[1, 0, 0], [0, 0, 1]], "-x": [[-1, 0, 0], [0, 0, 1]], "+y": [[0, 1, 0], [0, 0, 1]], "-y": [[0, -1, 0], [0, 0, 1]], "+z": [[0, 0, 1], [0, 1, 0]], "-z": [[0, 0, -1], [0, 1, 0]] };
 const NONE = 1e30;
+export const SIZES = ["#0d5c75", "#2f8ba3", "#7fbccb", "#d5eaf0"];        // 网格大小的色标：深的细，浅的粗
 
 export function unpack(buf) {
   const n = new DataView(buf).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))), a = {};
@@ -34,7 +35,7 @@ void main() {
   #include <clipping_planes_vertex>
 }`;
 const FRAG = `
-uniform sampler2D uLut; uniform vec2 uRange; uniform float uBands, uOpacity, uValue, uFlat, uMix; uniform vec3 uColor, uHi;
+uniform sampler2D uLut; uniform vec2 uRange; uniform float uBands, uOpacity, uValue, uFlat, uMix, uFacet; uniform vec3 uColor, uHi;
 varying vec3 vN; varying float vV; varying vec3 vView;
 #include <common>
 #include <clipping_planes_pars_fragment>
@@ -49,8 +50,9 @@ void main() {
   }
   c = mix(c, uHi, uMix);
   if (uFlat < 0.5) {
-    vec3 n = normalize(vN);
-    if (!gl_FrontFacing) n = -n;
+    vec3 n;
+    if (uFacet > 0.5) n = normalize(cross(dFdx(vView), dFdy(vView)));  // 没有带法向的网格：由屏幕上相邻两点算，每个面是平的，总朝着人
+    else { n = normalize(vN); if (!gl_FrontFacing) n = -n; }
     vec3 v = normalize(-vView);
     float d = max(dot(n, normalize(vec3(0.35, 0.45, 1.0))), 0.0), e = max(dot(n, normalize(vec3(-0.6, -0.3, 0.5))), 0.0);
     float s = pow(max(dot(n, normalize(v + normalize(vec3(0.35, 0.45, 1.0)))), 0.0), 40.0);
@@ -82,7 +84,7 @@ export class Viewer {
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.scene.add(this.root);
     this.persp = new THREE.PerspectiveCamera(26, 1, 0.1, 1000); this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
     this.tex = new THREE.DataTexture(lut(["#000000", "#ffffff"]), 256, 1); this.tex.minFilter = this.tex.magFilter = THREE.LinearFilter; this.tex.needsUpdate = true;
-    this.clip = []; this.tags = []; this.meshes = []; this.dirty = true; this.box = null; this.two = null; this.pickOk = true;
+    this.clip = []; this.tags = []; this.meshes = []; this.grids = []; this.dirty = true; this.box = null; this.two = null; this.pickOk = true;
     this._gizmo();
     this._mode(false);
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(el);
@@ -167,7 +169,7 @@ export class Viewer {
     if (!this.dirty || !this.w) return;
     this.dirty = false;
     if (this._hover && !this.ctl.state?.dragging) { const e = this._hover; this._hover = null; if (this.pickOk) this.on.hover?.(this.pick(e), e); }
-    this._depth();
+    this._depth(); this._ink();
     const r = this.r;
     r.setViewport(0, 0, this.w, this.h); r.setScissorTest(false); r.clear(); r.render(this.scene, this.cam);
     if (!this.noGizmo) {
@@ -230,13 +232,14 @@ export class Viewer {
   // ---- 内容
   clear() {
     this.root.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); });
-    this.root.clear(); this.meshes = []; this.anim = null; this.tags = []; this.labels.textContent = ""; this.marker = null; this.extra = 0; this.wake();
+    if (this.wipe) { this.wipe = null; this.clip.length = 0; }
+    this.root.clear(); this.meshes = []; this.grids = []; this.anim = null; this.tags = []; this.labels.textContent = ""; this.marker = null; this.extra = 0; this.wake();
   }
   _mat(o = {}) {
     const m = new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide, clipping: true, clippingPlanes: this.clip, transparent: (o.opacity ?? 1) < 1, depthWrite: (o.opacity ?? 1) >= 1,
       polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-      uniforms: { uLut: { value: this.tex }, uRange: { value: new THREE.Vector2(0, 1) }, uBands: { value: 0 }, uOpacity: { value: o.opacity ?? 1 }, uValue: { value: o.value ? 1 : 0 }, uFlat: { value: o.flat ? 1 : 0 }, uMix: { value: 0 }, uColor: { value: new THREE.Color(o.color || "#aab4b8") }, uHi: { value: new THREE.Color("#ff8a3d") }, uScale: { value: 0 } },
+      uniforms: { uLut: { value: this.tex }, uRange: { value: new THREE.Vector2(0, 1) }, uBands: { value: 0 }, uOpacity: { value: o.opacity ?? 1 }, uValue: { value: o.value ? 1 : 0 }, uFlat: { value: o.flat ? 1 : 0 }, uFacet: { value: o.facet ? 1 : 0 }, uMix: { value: 0 }, uColor: { value: new THREE.Color(o.color || "#aab4b8") }, uHi: { value: new THREE.Color("#ff8a3d") }, uScale: { value: 0 } },
     });
     return m;
   }
@@ -252,6 +255,19 @@ export class Viewer {
     const g = new LineSegmentsGeometry(); g.setPositions(seg); if (colors) g.setColors(colors);
     const m = new LineMaterial({ color: colors ? "#ffffff" : color, linewidth: width, vertexColors: !!colors, clipping: true, clippingPlanes: this.clip }); m.resolution.set(this.w || 1, this.h || 1);
     const l = new LineSegments2(g, m); this.root.add(l); return l;
+  }
+  // 网格线的深浅按一格在屏幕上有多大来定：离得远时一格只有两三个像素，画浓了就是一片黑
+  _grid(pos, idx, color, ink) { const l = this._thin(pos, idx, color, ink); l.userData.ink = ink; this.grids.push(l); return l; }
+  _ink() {
+    const s = this.root.scale, px = this.two ? (this.h / (2 * (this.half || 1))) * this.ortho.zoom : this.h / (2 * Math.tan((this.persp.fov * Math.PI) / 360) * this.cam.position.distanceTo(this.ctl.target));
+    for (const l of this.grids) {
+      if (!l.userData.cell) {                                          // 一格多大：抽几百条线，取中间的长度
+        const P = l.geometry.attributes.position.array, I = l.geometry.index.array, d = [], q = 2 * Math.max(1, Math.floor(I.length / 1600));
+        for (let i = 0; i + 1 < I.length; i += q) { const a = 3 * I[i], b = 3 * I[i + 1]; d.push(Math.hypot((P[a] - P[b]) * s.x, (P[a + 1] - P[b + 1]) * s.y, (P[a + 2] - P[b + 2]) * s.z)); }
+        l.userData.cell = d.sort((x, y) => x - y)[d.length >> 1] || 1e-9;
+      }
+      l.material.opacity = l.userData.ink * Math.min(1, Math.max(0.17, (px * l.userData.cell) / 9));
+    }
   }
   _thin(pos, idx, color, opacity = 1) {
     const g = new THREE.BufferGeometry(); g.setAttribute("position", pos); if (idx) g.setIndex(new THREE.BufferAttribute(idx, 1));
@@ -349,11 +365,73 @@ export class Viewer {
     head.groups.forEach((g, i) => {
       if (!tri[i].length) return;
       const c = g.inside ? (dark ? "#8b9a9e" : "#dfe7ea") : this.two ? (dark ? "#2b3a40" : "#eef3f6") : PARTS[(regions.length > 1 ? regions.indexOf(g.region) : i) % 8], m = new THREE.Mesh(this._geo(pos, nor, tri[i]), this._mat({ color: c, flat: this.two }));
-      const l = this._thin(pos, lin[i], this.two ? (dark ? "#8fa3ab" : "#51636b") : dark ? "#0b0f10" : "#2d383c", this.two ? 0.8 : dark ? 0.75 : 0.55);
+      const l = this._grid(pos, lin[i], this.two ? (dark ? "#8fa3ab" : "#51636b") : dark ? "#0b0f10" : "#2d383c", this.two ? 0.8 : dark ? 0.75 : 0.55);
       m.userData = { name: g.name, region: g.region, inside: g.inside }; m.visible = l.visible = !hidden?.has(g.name);
       this.root.add(m); this.meshes.push(m);
     });
     const [lo, hi] = head.bbox; this.frame(new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi)), true);
+  }
+
+  // 划网格过程里的一步：几组面、线、点，每组的 look 说明怎么画。返回图例 [{name, color}]。wipe：新画面从一头扫到另一头，盖住上一步的
+  stage(pack, { dark, whole, wipe } = {}) {
+    const { head, a } = pack, two = head.dim !== "3d", old = wipe && this.kind === "stage" && this.two === two && this.at === head.bbox.join() && !(this.slow ??= soft(this.r.getContext())) ? this.root.children.slice() : [];
+    for (const o of old) this.root.remove(o);
+    this.clear(); this.kind = "stage"; this._mode(two); this.at = head.bbox.join();
+    const pos = new THREE.BufferAttribute(a.position, 3), V = a.value, part = (A, q, k) => A.subarray(k * q[0], k * (q[0] + q[1])), legend = [];
+    const S = head.scale, tone = lut(SIZES), pick = (v) => { const t = !S || S.high <= S.low * 1.0001 ? 0.35 : Math.min(Math.max(Math.log(v / S.low) / Math.log(S.high / S.low), 0), 1), k = 4 * Math.round(t * 255); return [tone[k] / 255, tone[k + 1] / 255, tone[k + 2] / 255]; };
+    if (S) { this.tex.image = { data: tone, width: 256, height: 1 }; this.tex.needsUpdate = true; }
+    const val = S && V ? new THREE.BufferAttribute(Float32Array.from(V, (v) => (v > 0 ? Math.log(v) : NONE)), 1) : null, range = S ? (S.high <= S.low * 1.0001 ? [Math.log(S.low) - 0.35, Math.log(S.low) + 0.65] : [Math.log(S.low), Math.log(S.high)]) : null;
+    const ink = dark ? "#0b0f10" : "#2d383c", L = dark ? { wall: "#7f95a8", cut: "#a9b6ba", flat: "#2b3a40", grid: "#8fa3ab", layer: "#6d4a33", edge: "#dfe7e9", dot: "#e08a55" } : { wall: "#a9bccb", cut: "#e8eef0", flat: "#eef3f6", grid: "#51636b", layer: "#f6d3b8", edge: "#26333a", dot: "#c8622a" };
+    const names = [...new Set(head.groups.filter((g) => g.look === "solid").map((g) => g.name))].sort(), lift = two ? 1e-3 * Math.hypot(...head.bbox[1].map((v, i) => v - head.bbox[0][i])) : 0;
+    const none = new THREE.BufferAttribute(new Float32Array(pos.count).fill(NONE), 1), still = new THREE.BufferAttribute(new Float32Array(3 * pos.count), 3);
+    const segs = (q) => { const I = part(a.line, q, 2), o = new Float32Array(3 * I.length); for (let i = 0; i < I.length; i++) { o[3 * i] = a.position[3 * I[i]]; o[3 * i + 1] = a.position[3 * I[i] + 1]; o[3 * i + 2] = a.position[3 * I[i] + 2] + lift; } return o; };
+    const say = (name, color) => { if (!legend.some((q) => q.name === name)) legend.push({ name, color }); };
+    for (const g of head.groups) {
+      const k = g.look, made = [];
+      if (g.tri[1]) {
+        const i = names.indexOf(g.name), c = k === "solid" ? (two ? L.flat : PARTS[i % 8]) : k === "layer" ? L.layer : k === "bad" ? "#e5383b" : g.tint != null && k !== "ghost" ? mix(PARTS[g.tint % 8], k === "cut" || two ? (dark ? "#20292c" : "#ffffff") : null, two ? 0.62 : 0.5) : two && k !== "ghost" ? L.flat : k === "cut" ? L.cut : k === "ghost" ? (dark ? "#9fb2bd" : "#6f8794") : L.wall;
+        const m = new THREE.Mesh(this._geo(pos, null, part(a.index, g.tri, 3).slice(), { value: (k === "size" && val) || none, disp: still }), this._mat({ color: c, value: k === "size", flat: two || k === "ghost" || k === "layer", facet: true, opacity: k === "ghost" ? (g.line[1] ? 0.1 : 0.13) : 1 }));
+        if (range) m.material.uniforms.uRange.value.set(...range);
+        m.renderOrder = k === "ghost" ? 5 : 0; made.push(m); this.root.add(m); this.meshes.push(m);
+        if (k === "solid" && !two || k === "layer" || k === "bad" || g.tint != null && k === "wall") say(g.name, c);
+      }
+      if (g.line[1]) {
+        if (k === "edge" || k === "zone" || k === "size" || k === "bad") {
+          const q = segs(g.line), I = part(a.line, g.line, 2), cl = k === "size" ? new Float32Array(q.length) : null;
+          if (cl) for (let i = 0; i < I.length; i++) cl.set(pick(V[I[i]]), 3 * i);
+          const l = this._fat(q, k === "edge" ? L.edge : k === "zone" ? L.dot : "#c92a2a", k === "size" ? 4 : k === "edge" ? (g.line[1] > 4000 ? 1.4 : 2.2) : 1.5, cl); made.push(l);
+          if (k !== "size" && k !== "bad") say(g.name, k === "edge" ? L.edge : L.dot);
+        } else { const I = part(a.line, g.line, 2).slice(); made.push(k === "thin" ? this._thin(pos, I, ink, 0.5) : this._grid(pos, I, two && k !== "ghost" ? L.grid : ink, k === "ghost" ? 0.3 : two ? 0.8 : dark ? 0.75 : 0.6)); }
+      }
+      if (g.dot[1]) {
+        const I = part(a.dot, g.dot, 1), q = new Float32Array(3 * I.length); for (let i = 0; i < I.length; i++) { q[3 * i] = a.position[3 * I[i]]; q[3 * i + 1] = a.position[3 * I[i] + 1]; q[3 * i + 2] = a.position[3 * I[i] + 2] + 2 * lift; }
+        const b = new THREE.BufferGeometry(); b.setAttribute("position", new THREE.BufferAttribute(q, 3));
+        const d = new THREE.Points(b, new THREE.PointsMaterial({ color: L.dot, size: I.length > 3000 ? 3.2 : 5, sizeAttenuation: false, map: (this.disc ||= disc()), alphaTest: 0.4, clippingPlanes: this.clip })); d.frustumCulled = false; this.root.add(d); made.push(d); say(g.name, L.dot);
+      }
+      for (const o of made) o.userData = { ...o.userData, name: g.name, look: k };
+    }
+    this.whole(whole);
+    const box = new THREE.Box3(...head.bbox.map((q) => new THREE.Vector3(...q))), was = this.box; this.frame(box, true);
+    if (head.near && this.box !== was) this.view("+z", false, head.near);
+    if (old.length) this._wipe(old);
+    return legend;
+  }
+  whole(on) {                                                          // 体网格：剖开看里面，或者看整个外表面
+    for (const o of this.root.children) { const k = o.userData.look; if (k === "cut") o.visible = !on; if (k === "rest") o.visible = !!on; }
+    this.wake();
+  }
+  _wipe(old) {
+    const d = this.bb.getSize(new THREE.Vector3()).toArray(), x = d.indexOf(Math.max(...d)), lo = this.bb.min.getComponent(x), hi = this.bb.max.getComponent(x), e = new THREE.Vector3().setComponent(x, 1);
+    const now = new THREE.Plane(e.clone().negate(), lo), was = new THREE.Plane(e, -lo), g = new THREE.Group(); let t0;
+    for (const o of old) { o.material.clippingPlanes = [was]; o.material.needsUpdate = true; g.add(o); }
+    g.userData.look = "old"; this.root.add(g); this.clip.push(now); this.wipe = true;
+    this.anim = (t) => {
+      const k = Math.min((t - (t0 ??= t)) / 700, 1), s = lo - 0.02 * d[x] + (hi - lo + 0.04 * d[x]) * (1 - (1 - k) ** 2); now.constant = s; was.constant = -s;
+      if (k < 1) return;
+      this.root.remove(g); g.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); });
+      this.clip.length = 0; this.wipe = this.anim = null;
+    };
+    this.wake();
   }
 
   // 结果
@@ -540,6 +618,12 @@ export class Viewer {
 function soft(gl) {                                                    // 是不是没有显卡、用处理器画图
   const e = gl.getExtension("WEBGL_debug_renderer_info");
   return /swiftshader|llvmpipe|softpipe|basic render|software/i.test(gl.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+}
+
+function mix(a, b, k) {                                                 // 两种颜色按比例混合
+  if (!b) return a;
+  const q = [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - k) + parseInt(b.slice(i, i + 2), 16) * k));
+  return "#" + q.map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 
 function disc() {                                                      // 圆点

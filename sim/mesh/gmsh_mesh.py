@@ -120,6 +120,28 @@ def spread(gmsh, tags, w, reach, job, dim) -> list:
     return [h, c]
 
 
+def show(gmsh, job, key, dim, cmd):
+    """做完了一步：把现在的点、边、面存成一个文件，告诉主进程去画。只给界面看，出错也不影响划网格。"""
+    if not job.get("show"):
+        return
+    try:
+        M, d, w = gmsh.model.mesh, {}, {1: 2, 2: 3, 3: 4}
+        tags, xyz, _ = M.getNodes()
+        at = np.zeros(int(tags.max()) + 1, int)
+        at[np.asarray(tags, int)] = np.arange(len(tags))
+        for et, _, c in zip(*M.getElements(dim)):
+            if int(et) in w:
+                d[f"w{w[int(et)]}"] = at[np.asarray(c, int)].reshape(-1, w[int(et)])
+        f = Path(job["show"]) / f"{Path(job['out']).stem}_{key}.npz"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(f, points=np.asarray(xyz).reshape(-1, 3), **d)
+        n = {k: len(v) for k, v in d.items()}
+        facts = {"棱边上的小段": n.get("w2")} if dim == 1 else {"三角形": n.get("w3"), "四边形": n.get("w4")}
+        print("STAGE " + json.dumps({"key": key, "file": str(f), "cmd": cmd, "facts": facts}, ensure_ascii=False), flush=True)
+    except Exception as e:
+        print("没有存下这一步的画面", type(e).__name__, str(e)[:200], flush=True)
+
+
 def main(job, note=""):
     gmsh = _import()
     folder = Path(job["folder"])
@@ -183,10 +205,18 @@ def main(job, note=""):
     if job.get("layers") and dim == 2 and not grid:
         from . import layers2d
         d = layers2d.mesh(gmsh, job, ents, body, by_name, job.get("layer_scale", 1.0))
-        save(job, {"points": d["points"], **{f"cell_{b}_{et}": c for (b, et), c in d["cells"].items()}, "face_1": d["edges"], "ftag_1": np.array([by_curve(by_id, c) for c in d["curve"]])}, d["names"], note)
+        save(job, {"points": d["points"], **{f"cell_{b}_{et}": c for (b, et), c in d["cells"].items()}, **{f"layer_{b}_{et}": c for (b, et), c in d["layer"].items()}, "face_1": d["edges"], "ftag_1": np.array([by_curve(by_id, c) for c in d["curve"]])}, d["names"], note)
         gmsh.finalize()
         return
-    gmsh.model.mesh.generate(dim)
+    swept = job.get("sweep") is not None
+    for k in range(1, dim + 1):                                       # 一步步来：先棱边，再表面，最后里面。和一次做完得到的网格质量一样
+        gmsh.model.mesh.generate(k)
+        if k < dim and not swept:
+            show(gmsh, job, ("curves", "surface")[k - 1], k, f"generate({k})")
+    if dim == 2 and job.get("second"):
+        show(gmsh, job, "surface", 2, "generate(2)")
+    if dim == 3 and job.get("second"):
+        solid(gmsh, job)
     if dim == 3:
         gmsh.model.mesh.optimize("Netgen") if job.get("optimize") else None
     if job.get("second"):
@@ -196,6 +226,23 @@ def main(job, note=""):
         straighten(gmsh)
     export(gmsh, job, body, ents, by_id, dim, folder, note)
     gmsh.finalize()
+
+
+def solid(gmsh, job):
+    """固体的四面体填好了（还没有加中点）：存下来给界面画剖面。"""
+    if not job.get("show"):
+        return
+    try:
+        M = gmsh.model.mesh
+        tags, xyz, _ = M.getNodes()
+        at = np.zeros(int(tags.max()) + 1, int)
+        at[np.asarray(tags, int)] = np.arange(len(tags))
+        c = at[np.asarray(M.getElementsByType(4)[1], int)].reshape(-1, 4)
+        f = Path(job["show"]) / f"{Path(job['out']).stem}_volume.npz"
+        np.savez(f, points=np.asarray(xyz).reshape(-1, 3), tet=c)
+        print("STAGE " + json.dumps({"key": "volume", "file": str(f), "cmd": "generate(3)", "facts": {"四面体": len(c)}}, ensure_ascii=False), flush=True)
+    except Exception as e:
+        print("没有存下这一步的画面", type(e).__name__, str(e)[:200], flush=True)
 
 
 # 二阶单元：角点数、每条边（中间节点, 两端）、直边单元的雅可比 = 体积（面积）× 几倍
@@ -353,6 +400,7 @@ def save(job, data, names, note):
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(out, **data)
     q = {}
+    data = {k: v for k, v in data.items() if not k.startswith("layer_")}
     for bi, b in enumerate(names):
         q[b] = int(sum(len(v) for k, v in data.items() if k.startswith(f"cell_{bi}_")))
     print("RESULT " + json.dumps({"ok": True, "bodies": names, "cells": q, "nodes": len(data["points"]), "note": note, "layers": job.get("layers"), "swept": job.get("swept")}, ensure_ascii=False), flush=True)

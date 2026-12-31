@@ -38,8 +38,50 @@ def box(k, lo, hi, size):
     return {k: {"type": "box", "cellSize": float(size), "centre": ((lo + hi) / 2).tolist(), "lengthX": float(hi[0] - lo[0]), "lengthY": float(hi[1] - lo[1]), "lengthZ": float(hi[2] - lo[2])}}
 
 
+def apart(ids, patch, want, h) -> tuple[dict, dict]:
+    """cfMesh 的尺寸只能按边界名给，整个边界都跟着最细的那个面走（叶尖一小块就会让整片叶片变细）。
+
+    同一个边界里各个面要的粗细差得多时，先拆成几个名字，划完再用 join 合回去。返回 {面: 名字}、{拆出来的名字: 原来的名字}。"""
+    out, main = dict(patch), {}
+    for p in sorted(set(patch.values())):
+        g = {}
+        for i, q in patch.items():
+            if q == p:
+                g.setdefault(level(h, want[i]), []).append(i)
+        area = {k: sum(ids[i]["area"] for i in v) for k, v in g.items()}
+        if len(g) < 2 or sum(area.values()) * 4 ** max(g) < 1.5 * sum(a * 4 ** k for k, a in area.items()):
+            continue
+        for k in g:
+            if k != max(area, key=area.get):
+                n = f"{p}_level{k}"
+                while n in patch.values():
+                    n += "_"
+                main[n] = p
+                out.update({i: n for i in g[k]})
+    return out, main
+
+
+def join(M, main) -> dict:
+    """把 apart 拆开的边界合回去。"""
+    if not main:
+        return M
+    g = {}
+    for k, p in M["patches"].items():
+        g.setdefault(main.get(k, k), []).append(p)
+    n, size, at, patches = len(M["neighbour"]), np.diff(M["off"]), len(M["neighbour"]), {}
+    order = np.concatenate([np.arange(n), *(np.arange(p["start"], p["start"] + p["n"]) for v in g.values() for p in v)]).astype(np.int64)
+    for k, v in g.items():
+        patches[k] = {**v[0], "start": at, "n": sum(p["n"] for p in v)}
+        at += patches[k]["n"]
+    k = size[order]
+    off = np.r_[0, np.cumsum(k)]
+    return {**M, "off": off, "lab": M["lab"][np.repeat(M["off"][:-1][order] - off[:-1], k) + np.arange(off[-1])], "owner": M["owner"][order], "patches": patches}
+
+
 def mesh(case, info, spec, body, how, h, plan, refine, layers, region, say, job):
     from . import plan as P_
+    from . import trace
+    rec = trace.of(say)
     name, app = body["name"], APP[how]
     work = case / "网格" / f"cf_{name}"
     config.remove(work)
@@ -48,19 +90,16 @@ def mesh(case, info, spec, body, how, h, plan, refine, layers, region, say, job)
     if big := not (m.get("size") or (m.get("bodies") or {}).get(name, {}).get("size")) and {"tet": 1.4}.get(how):      # 同样的尺寸，四面体的单元数是六面体的好几倍
         h, plan = h * big, {**plan, "faces": {k: v * big for k, v in plan["faces"].items()}}
     ids = {f["id"]: f for f in info["faces"] if name in f["bodies"]}
-    patch = P_.patches_of(info, spec, name)
+    size = {i: next((r["size"] for r in reversed(refine) if f["name"] in (r.get("faces") or [])), plan["faces"].get(i, h)) for i, f in ids.items()}
+    patch, main = apart(ids, P_.patches_of(info, spec, name), size, h)
     P, T, F = surface(case, info, name)
     uniq = sorted(set(patch.values()))
     tag = np.array([uniq.index(patch[i]) for i in F])
     write_fms(work / "body.fms", P, T, tag, uniq, feature_edges(P, T, tag))
     fit = lambda w: 1.0001 * h / 2 ** level(h, w)                     # cfMesh 只会一半一半地细分，而且总往细里取；先换算成级别，和 snappyHexMesh 取一样的粗细
     want = {}
-    for i, f in ids.items():
-        w = plan["faces"].get(i, h)
-        for r in refine:
-            if f["name"] in (r.get("faces") or []):
-                w = r["size"]
-        want[patch[i]] = min(w, want.get(patch[i], 1e30))
+    for i in ids:
+        want[patch[i]] = min(size[i], want.get(patch[i], 1e30))
     thick = {patch[i]: float(r["distance"]) for r in refine if r.get("faces") and r.get("distance") for i, f in ids.items() if f["name"] in r["faces"]}
     want = {p: fit(w) for p, w in want.items()}
     local = {p: {"cellSize": w, **({"refinementThickness": thick[p]} if p in thick else {})} for p, w in want.items() if w < 0.93 * h}
@@ -112,19 +151,36 @@ def mesh(case, info, spec, body, how, h, plan, refine, layers, region, say, job)
     whole = {}
     for i, p in patch.items():
         whole[p] = whole.get(p, 0) + ids[i]["area"]
+    # 做完一步停一下，读出这一步的网格给界面看，再接着做；和一口气做完得到的网格一样
+    parts = [("template", "templateGeneration"), ("project", "edgeExtraction"), *([("shell", "boundaryLayerGeneration")] if layers else []), ("optimise", None)]
+    dicts = {**d}
     for left in (2, 1, 0):
-        runtime.run([app], work, on_line=line, job=job, threads=np_)
-        M = read_mesh(work / "constant" / "polyMesh")
-        have = fluent.areas(M)                                        # 薄片里放不下一格时，cfMesh 会不声不响地丢掉它
+        todo, i = list(parts) if rec.on else [("optimise", None)], 0
+        while todo:
+            key, stop = todo.pop(0)
+            write_dict(work, "system/meshDict", {**dicts, **({"workflowControls": {**({"stopAfter": stop} if stop else {}), **({"restartFromLatestStep": 1} if i else {})}} if stop or i else {})})
+            rec.begin(key, name, cmd=app, files=[f"网格/{work.name}/system/meshDict"])
+            runtime.run([app], work, work / f"log.{app}{f'.{i + 1}' if stop else ''}", on_line=line, job=job, threads=np_)
+            raw = read_mesh(work / "constant" / "polyMesh")
+            M = join(raw, main)
+            n = trace.cells(M)
+            rec.stage(key, None if trace.big(n) else lambda p, M=M: p.volume(M), {"单元": trace.count(n), **({"边界层": f"{max(g['n'] for g in layers['groups'])} 层"} if layers and not stop else {})})
+            if trace.big(n):                                          # 网格很大：后面几步一口气做完
+                todo = todo[-1:]
+            i += 1
+        write_dict(work, "system/meshDict", dicts)
+        have = fluent.areas(raw)                                        # 薄片里放不下一格时，cfMesh 会不声不响地丢掉它
         lack = [p for p, a in whole.items() if have.get(p, 0) < 0.85 * a] if (case / "几何" / "model.brep").exists() else []
         if not lack or not left:
             break
-        say(f"{name}：{'、'.join(lack[:4])} 有一部分太薄，没有划出来，加密一级再划")
+        thin = "、".join(list(dict.fromkeys(main.get(p, p) for p in lack))[:4])
+        say(f"{name}：{thin} 有一部分太薄，没有划出来，加密一级再划")
         config.remove(work / "constant" / "polyMesh")
         for p in lack:
             want[p] /= 2
             local[p] = {**local.get(p, {}), "cellSize": want[p]}
-        write_dict(work, "system/meshDict", {**d, "localRefinement": local})
+        dicts = {**d, "localRefinement": local}
+        rec.start(name, app, [k for k, _ in parts], f"{thin} 有一部分太薄，加密一级重划")
         last["s"] = ""
         seen.clear()
         seen["cells"] = 0

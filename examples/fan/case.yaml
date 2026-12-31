@@ -1,0 +1,15 @@
+title: 轴流风扇的一个叶片通道，3000 rpm
+physics: flow
+bodies:
+  air: {material: air}
+boundaries:
+  inlet: {type: inlet, velocity: 15}
+  outlet: {type: outlet}
+  hub: {type: wall}
+  blade: {type: wall}
+  shroud: {type: wall}
+  per1: {type: periodic, pair: per2}
+rotating:
+  - {axis: [0, 0, 1], center: [0, 0, 0], rpm: 3000, walls: [hub, blade]}
+mesh:
+  quality: coarse

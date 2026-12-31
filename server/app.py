@@ -31,7 +31,7 @@ from sim.post.client import Worker
 from . import events, selfcheck
 from .project import Store
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 TOKEN = os.environ.get("SIM_TOKEN") or secrets.token_urlsafe(24)
 WEB = config.ROOT / "web" / "dist"
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -85,7 +85,7 @@ def public_settings():
     key = q.pop("api_key", "")
     q["has_key"] = bool(key)
     q["key_hint"] = f"…{key[-4:]}" if len(key) > 8 else ""
-    return {"llm": q, "mode": s["mode"] if s.get("mode") in loop.MODES else "step", "instructions": s.get("instructions") or "", "author": s.get("author") or "", "cores": s.get("cores"), "ready": bool(q.get("model")), "skipped": bool(s.get("skipped")), "ui": s.get("ui") or {}}
+    return {"llm": q, "mode": s["mode"] if s.get("mode") in loop.MODES else "step", "instructions": s.get("instructions") or "", "author": s.get("author") or "", "cores": s.get("cores"), "ready": bool(q.get("model")), "skipped": bool(s.get("skipped")), "mesher_window": s.get("mesher_window") is not False, "ui": s.get("ui") or {}}
 
 
 @app.get("/api/state")
@@ -123,7 +123,7 @@ def llm_test(d: dict):
 
 @app.post("/api/settings")
 def settings(d: dict):
-    kw = {k: d[k] for k in ("mode", "instructions", "author", "skipped", "cores") if k in d}
+    kw = {k: d[k] for k in ("mode", "instructions", "author", "skipped", "cores", "mesher_window") if k in d}
     if "llm" in d:
         kw["llm"] = _cfg(d["llm"])
     if isinstance(d.get("ui"), dict):                                 # 主题、栏宽、上次打开的项目。端口每次都变，不能存在浏览器里
@@ -157,10 +157,12 @@ def mesher_path(d: dict):
 
 
 @app.post("/api/meshers/test")
-def mesher_test():
-    """让 ICEM CFD 各划一个结构化和非结构化的小网格，看接口通不通。"""
+def mesher_test(d: dict):
+    """让电脑里的划网格软件划一个小例子，看接口通不通。"""
     from sim.mesh import trial
-    return trial.run(lambda t: events.send({"kind": "mesher", "text": t}))
+    if d.get("key") not in find.PROGRAMS:
+        raise SimError("没有这个软件")
+    return trial.run(lambda t: events.send({"kind": "mesher", "text": t}), d["key"])
 
 
 # ---------------------------------------------------------------- 项目
@@ -357,6 +359,24 @@ def geometry_bin(pid: str):
 def mesh_bin(pid: str, axis: int | None = None, at: float = 0.5, side: int = 1):
     c = store.get(pid).case()
     return _bin(viewer.call("mesh", case=c.dir, cut=None if axis is None else {"axis": axis, "at": at, "side": side}))
+
+
+@app.get("/api/projects/{pid}/step/{name}")
+def step_bin(pid: str, name: str, case: str | None = None):
+    """划网格某一步的画面（存的时候就压缩过），或者软件自己存的图片。"""
+    f = tools.inside(store.get(pid).case(case).dir / "网格" / "过程", name)
+    if not f.is_file():
+        raise SimError("没有这一步的画面")
+    return FileResponse(f, media_type="application/octet-stream", headers={"Content-Encoding": "gzip"}) if f.suffix == ".bin" else FileResponse(f)
+
+
+@app.post("/api/projects/{pid}/step/{sid}/image")
+async def step_image(pid: str, sid: int, req: Request, case: str | None = None):
+    """正在用外面的软件划网格时，界面截下来的它的窗口。"""
+    from sim.mesh import trace
+    if int(req.headers.get("content-length") or 0) > 8 << 20:
+        raise SimError("图片太大")
+    return {"ok": trace.attach(store.get(pid).case(case).dir, sid, await req.body())}
 
 
 @app.post("/api/projects/{pid}/view")

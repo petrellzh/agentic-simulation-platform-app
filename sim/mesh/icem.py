@@ -1,6 +1,7 @@
 """ICEM CFD：用这台电脑上装好的 ICEM CFD 划网格，再接到 OpenFOAM。
 
-平台写一个 ICEM 的脚本（Tcl），让 ICEM 在后台运行它（不开窗口），导出 Fluent 格式的网格，读回来写成 OpenFOAM 的网格。
+平台写一个 ICEM 的脚本（Tcl），打开 ICEM 照着它一步步做（也可以选在后台做、不开窗口），导出 Fluent 格式的网格，读回来写成 OpenFOAM 的网格。
+每一步做完都告诉平台，界面上跟着出画面；开着窗口时每一步还会停一下，好让人看清楚。
   结构化    Hexa：分块和疏密用平台自己算好的那一套（blocks.py、spacing.py），块、弯边、节点分布、边界都由脚本逐个建出来
   非结构化  Tetra 八叉树四面体，再从壁面长 Prism 棱柱层；尺寸、加密区、边界层和平台其他划法用同一套规则
 脚本、几何、分块文件和网格都留在“网格/icem_部件名”里，可以在 ICEM 里打开接着改。
@@ -12,7 +13,6 @@ from __future__ import annotations
 import math
 import os
 import re
-import threading
 import time
 from pathlib import Path
 
@@ -21,7 +21,7 @@ import numpy as np
 from .. import config
 from ..config import WIN, SimError, max_cells, memory
 from ..foam import runtime
-from . import blocks, find, fluent, sizing, spacing, structured
+from . import blocks, find, fluent, outside, sizing, spacing, structured, trace
 from .snappy import feature_edges, level, surface
 
 ORDER = (0, 4, 1, 5, 3, 7, 2, 6)                                      # blockMesh 的顶点次序 -> ICEM 的：000 001 100 101 010 011 110 111
@@ -35,6 +35,7 @@ def mesh(case, info, spec, body, h, plan, refine, layers, region, say, job):
     name, kind = body["name"], (spec.get("mesh") or {}).get("kind") or "unstructured"
     if kind == "structured":
         N = structured.net(case, info, spec, body, plan, layers, refine)
+        trace.net(trace.of(say), case, name, N, info)
         M = hexa(case, info, spec, name, N, P_.patches_of(info, spec, name), say, job)
         more = structured.result(N)
     else:
@@ -62,12 +63,12 @@ def hexa(case, info, spec, name, N, names, say, job) -> dict:
     rows = lambda it: "\n".join(it)
     far = apart(V, size)
     text = rows([
-        f"set sim_fam {vol}", f"set sim_parts {{{' '.join(part.values())} CURVES}}", f"set sim_total {len(N.H)}", f"set sim_reach {num(size)}",
+        f"set sim_beat [expr {{$sim_window ? {min(250, 8000 // len(N.H))} : 0}}]", f"set sim_fam {vol}", f"set sim_parts {{{' '.join(part.values())} CURVES}}", f"set sim_total {len(N.H)}", f"set sim_reach {num(size)}",
         "array set sim_at {", *(f"{i} {{{vec(v)}}}" for i, v in enumerate(V)), "}",
         "array set sim_put {", *(f"{i} {{{vec(far.get(i, v))}}}" for i, v in enumerate(V)), "}",
         HEXA_PROCS,
         "proc sim_blocks {} {\nsim_start", *(f"sim_block {{{' '.join(str(h[i]) for i in ORDER)}}}" for h in N.H), f"sim_check {len(N.H)} {len(V)}\n}}",
-        "proc sim_curves {} {", *curves, "}",
+        "proc sim_curves {} {", *(c.split("\n")[0] for c in curves), "}", "proc sim_bend {} {", *(c.split("\n")[1] for c in curves), "}",
         "set sim_edges {", *edges, "}",
         "set sim_faces {", *(z(q) for q in faces.values()), "}",
         "set sim_labels {", *(f"{part[names[t]]} {z(q)}" for *q, t in N.F), "}",
@@ -75,7 +76,15 @@ def hexa(case, info, spec, name, N, names, say, job) -> dict:
     area = {}
     for *q, t in N.F:
         area[names[t]] = area.get(names[t], 0) + blocks.face(N, *q)
-    return finish(case, info, name, names, work, text, part, k, say, job, volume(N) * k**3, area)
+    two = info["dim"] != "3d"
+    ghost = lambda p: p.geometry(case, None if two else name, "ghost", edges=two)
+    rows = {"start": ("icem-start", lambda p: (ghost(p), p.net(N)), {"交给它的块": len(N.H), "弯的边": len([e for e in N.E if e not in N.one])}),
+            "geometry": ("icem-geometry", lambda p: p.geometry(case, None if two else name), {"部件": len(part), "顶点": len(N.V)}),
+            "blocks": ("icem-blocks", lambda p: (p.net(N) if two else p.boxes(N), ghost(p)), {"块": len(N.H), "顶点": len(N.V)}),
+            "edges": ("icem-nodes", lambda p: (p.net(N, True), ghost(p)), {"边": len(N.edges), "对到曲线上的边": len(N.E)}),
+            "hexa": ("icem-fill", None, None)}
+    see = Show(say, name, rows, work, None if two else lambda n: lambda p: (p.boxes(N, n), ghost(p)))
+    return finish(case, info, name, names, work, text, part, k, say, job, volume(N) * k**3, area, see=see)
 
 
 def tetra(case, info, spec, body, h, plan, refine, layers, say, job):
@@ -120,9 +129,16 @@ def tetra(case, info, spec, body, h, plan, refine, layers, say, job):
             zones=[(hull(z, k), fit(z["size"])) for z in areas if level(h, z["size"])],
             inside={part[None]: [np.array(p) * k for p in body["inside"]]})
         say(f"{name}：ICEM CFD 四面体，尺寸 {h:.4g}，局部最细 {fine:.3g}" + (f"，棱柱层 {grow[0]} 层" if grow else "") + (f"。估计单元太多，尺寸已经放粗 {rough:.2g} 倍" if rough > 1.2 else ""))
-        text = TETRA.format(tol=num(1e-3 * fine * k), ref=num(h * k)) + (PRISM.format(n=grow[0], h=num(grow[1][0][1]), r=num(grow[1][0][2]), fams=" ".join(f"{{{f} height {num(a)} ratio {num(r)}}}" for f, a, r in grow[1])) if grow else "")
+        keep = n < 8e5 and not trace.big(n)                            # 中间每一步的网格另外存一份来画；太大时不存，免得又慢又占地方
+        text = TETRA.format(tol=num(1e-3 * fine * k), ref=num(h * k), show="sim_show tetra" if keep else "", show2="sim_show smooth" if keep and grow else "") + (PRISM.format(n=grow[0], h=num(grow[1][0][1]), r=num(grow[1][0][2]), fams=" ".join(f"{{{f} height {num(a)} ratio {num(r)}}}" for f, a, r in grow[1])) if grow else "")
+        rows = {"start": ("icem-start", lambda p, z=zones_of(areas): (p.geometry(case, name, "ghost"), [p.box(*q) for q in z]), {"最大尺寸": f"{h:.4g} {info['unit']}", "局部最细": f"{fine:.3g} {info['unit']}", "加密区": len(areas)}),
+                "geometry": ("icem-geometry", lambda p: (p.geometry(case, name), p.add("角点", "dots", P[corners] / k, dot=np.arange(len(corners)))), {"面": len(names), "线": len(lines), "角点": len(corners)}),
+                "tetra": ("icem-tetra", "volume", {} if keep else {"画面": "单元太多，中间的网格没有另存"}), "smooth": ("icem-smooth", "worst" if grow else None, {}), "prism": ("icem-prism", None, None)}
+        if left < 2:
+            trace.of(say).start(name, "ICEM CFD", [x for x in trace.WAYS["icem-tetra"] if grow or x != "icem-prism"], "有一部分太薄没有划出来，加密一级再划")
+        see = Show(say, name, rows, work)
         try:
-            M = finish(case, info, name, names, work, text, part, k, say, job, closed(P, T), area, again=left > 0)
+            M = finish(case, info, name, names, work, text, part, k, say, job, closed(P, T), area, again=left > 0, see=see)
             break
         except Lost as e:
             lost = e.names
@@ -155,6 +171,29 @@ def octree(P, T, F, h, want, areas, k, layers, cap, thin):
         if cap is None or n <= max(cap, 1.3 * must + 0.3 * cap) or rough > 5:
             return H, w, n, rough
         rough *= 1.08
+
+
+def zones_of(areas) -> list:
+    """加密区的方框，画出来看的。"""
+    out = []
+    for z in areas:
+        q = np.array(hull(z, 1.0)) if "near" not in z else None
+        if q is not None:
+            out.append((q.min(0), q.max(0)))
+    return out
+
+
+class Show(outside.Show):
+    """ICEM CFD 的一步步画面。"""
+
+    def __init__(self, say, name, rows, work, part=None):
+        super().__init__(say, name, "ICEM CFD", STEP, rows, work, ("icemcfd -script mesh.tcl", "icemcfd -batch -script mesh.tcl"), ("mesh.tcl", "geo.tin"), part)
+
+    def finish(self, M, two, facts):
+        """网格读回来了：最后一步的画面，加上接回平台以后每个边界的样子。"""
+        key = self.rows[self.now][0]
+        self.rec.stage(key, (lambda p: p.front(M)) if two else lambda p: p.worst(M) if key == "icem-smooth" else p.volume(M), dict(trace.kinds(M)))
+        self.rec.stage("icem-back", (lambda p: p.front(M)) if two else lambda p: p.sides(M), facts, cmd="fluent6 -dom body.uns -b body.fbc ./body", files=[f"网格/{self.work.name}/body.msh"])
 
 
 # ---------------------------------------------------------------- 写给 ICEM 的几何文件
@@ -315,8 +354,10 @@ def wedges(M) -> bool:
 # ICEM 自己有几千个过程和全局变量，所以这里的名字一律用 sim_ 开头，步骤都写成过程，里面用的是局部变量
 HEAD = """# Mesh script for ANSYS ICEM CFD, written by the simulation platform.
 # All lengths are model lengths ({unit}) times {k}.
-# To run it again: icemcfd -batch -script mesh.tcl   (or File > Replay Scripts > Run from script file)
+# To run it again: icemcfd -script mesh.tcl   (add -batch to run it without a window)
 if {{[file isdirectory {{{dir}}}]}} {{cd {{{dir}}}}}
+set sim_window 0
+catch {{set sim_window $env(SIM_WINDOW)}}
 proc sim_note {{text}} {{
     regsub -all {{[\\r\\n]+}} $text {{ | }} text
     set f [open progress.txt a]
@@ -331,8 +372,36 @@ proc sim_step {{name}} {{
         sim_note "TRACE $errorInfo"
         exit
     }}
+    sim_look $name
+}}
+# With a window: show the result of the step and hold it for a moment. Nothing here can stop the script.
+proc sim_look {{name}} {{
+    global sim_window
+    if {{!$sim_window}} return
+    switch -- $name {{
+        geometry {{
+            catch {{ic_visible geometry surface 1}}
+            catch {{ic_visible geometry curve 1}}
+            catch {{ic_visible geometry point 1}}
+        }}
+        blocks - edges {{
+            catch {{ic_visible geometry surface 0}}
+        }}
+        hexa - tetra - smooth - prism {{
+            catch {{ic_visible geometry surface 0}}
+            catch {{ic_visible unstruct TRI_3 1}}
+            catch {{ic_visible unstruct QUAD_4 1}}
+        }}
+        default return
+    }}
+    catch {{ic_view home}}
+    catch {{update}}
+    sim_note "LOOK $name"
+    catch {{after 1500}}
+    catch {{update}}
 }}
 sim_note "AT start"
+catch {{sim_note "PID [pid]"}}
 catch {{sim_note "TCL [info patchlevel]"}}
 catch {{sim_note "VERSION [ic_get_global Version]"}}
 """
@@ -341,10 +410,12 @@ HEXA_PROCS = """proc sim_geometry {} {
     global sim_parts
     ic_load_tetin geo.tin
     foreach f $sim_parts {ic_geo_new_family $f}
+    sim_curves
 }
 proc sim_start {} {
-    global sim_fam sim_known sim_done
+    global sim_fam sim_known sim_done sim_every sim_total
     set sim_done 0
+    set sim_every [expr {$sim_total > 24 ? $sim_total / 12 : 2}]
     ic_hex_new_blocking {} $sim_fam {{100000 100000 100000} {100010 100010 100010}} {} 110
     set seed [ic_hex_select_blocks 1 no_highlight all m $sim_fam]
     eval ic_hex_delete_blocks numbers $seed
@@ -352,7 +423,7 @@ proc sim_start {} {
 }
 # One block. Vertices that exist already are given by number, new ones by position.
 proc sim_block {names} {
-    global sim_fam sim_at sim_put sim_id sim_known sim_reach sim_done sim_total
+    global sim_fam sim_at sim_put sim_id sim_known sim_reach sim_done sim_total sim_beat sim_every
     set list {}
     set fresh {}
     foreach v $names {
@@ -381,7 +452,8 @@ proc sim_block {names} {
         }
     }
     incr sim_done
-    if {$sim_done % 20 == 0} {sim_note "BLOCK $sim_done $sim_total"}
+    if {$sim_done % $sim_every == 0} {sim_note "COUNT $sim_done $sim_total"}
+    if {$sim_beat} {catch {update}; catch {after $sim_beat}}
 }
 proc sim_check {nb nv} {
     global sim_fam
@@ -399,7 +471,7 @@ proc sim_edges {} {
     foreach n [ic_hex_select_nodes 1 all m $sim_fam node_numbers] {ic_hex_set_node_projection $n to_none}
     foreach {a b n h1 r1 h2 r2} $sim_edges {ic_hex_set_edge_projection $sim_id($a) $sim_id($b) 0 3 0}
     foreach {a b c d} $sim_faces {ic_hex_unproject_face node_numbers [list $sim_id($a) $sim_id($b) $sim_id($c) $sim_id($d)]}
-    sim_curves
+    sim_bend
     foreach {a b n h1 r1 h2 r2} $sim_edges {ic_hex_set_mesh $sim_id($a) $sim_id($b) n $n h1 $h1 h2 $h2 r1 $r1 r2 $r2 lmax 0 default unlocked}
     foreach {f a b c d} $sim_labels {ic_hex_project_face node_numbers [list $sim_id($a) $sim_id($b) $sim_id($c) $sim_id($d)] $f}
 }
@@ -422,12 +494,14 @@ proc sim_tetra {{}} {{
     ic_save_tetin work.tin
     ic_run_tetra work.tin ./tetra.uns run_cutter 1 delete_auto 1 run_smoother 0 fix_holes 1 n_processors 1 in_process 1 auto_vol 1 log ./tetra.log
     if {{![ic_uns_is_loaded]}} {{ic_uns_load ./tetra.uns 3 0 {{}} 1}}
+    {show}
 }}
 proc sim_smooth {{}} {{
     catch {{ic_smooth_elements map all upto 0.4 iterations 5 fix_families {{}} n_processors 1 smooth TRI_3 float TETRA_4 laplace 1}}
     ic_smooth_elements map all upto 0.4 iterations 5 prism_warp_weight 0.5 fix_families {{}} n_processors 1 smooth TETRA_4 float PENTA_6 freeze TRI_3
     ic_smooth_elements map all upto 0.4 iterations 5 prism_warp_weight 0.5 fix_families {{}} metric Quality n_processors 1 smooth TETRA_4 smooth TRI_3 float PENTA_6
     catch {{ic_delete_empty_parts}}
+    {show2}
 }}
 sim_step geometry
 sim_step tetra
@@ -450,7 +524,22 @@ sim_step prism
 """
 
 # 求解器的名字在不同版本里大小写不一样；导出程序也有几种叫法，前一种没有写出文件就用下一种
+TOOL = """set sim_tool {{{tool}}}
+# Keep a copy of the mesh at this point, so that the platform can draw it.
+proc sim_show {{name}} {{
+    global sim_tool
+    catch {{
+        ic_save_unstruct show_$name.uns 1 {{}} {{}} {{}}
+        ic_exec $sim_tool -dom show_$name.uns ./show_$name
+        file rename -force show_$name.msh show_$name.ready
+        sim_note "SHOW $name show_$name.ready"
+    }}
+    catch {{file delete show_$name.uns}}
+}}
+"""
+
 EXPORT = """proc sim_export {{}} {{
+    global sim_tool
     set msg {{}}
     catch {{ic_uns_check_duplicate_numbers}}
     catch {{ic_uns_renumber_all_elements 1 1}}
@@ -461,9 +550,8 @@ EXPORT = """proc sim_export {{}} {{
     }}
     foreach f {{{walls}}} {{catch {{ic_boco_set $f {{{{1 WALL 0}}}}}}}}
     catch {{ic_boco_save body.fbc}}
-    set tool {{{tool}}}
-    catch {{ic_exec $tool -dom body.uns -b body.fbc ./body}} msg
-    if {{![file exists body.msh]}} {{catch {{ic_exec $tool -dom body.uns ./body}} msg}}
+    catch {{ic_exec $sim_tool -dom body.uns -b body.fbc ./body}} msg
+    if {{![file exists body.msh]}} {{catch {{ic_exec $sim_tool -dom body.uns ./body}} msg}}
     if {{![file exists body.msh]}} {{catch {{ic_create_output {{Ansys Fluent}} [file join [pwd] body.uns] outfile [file join [pwd] body.msh] bocofile [file join [pwd] body.fbc] dim2d 0}} msg}}
     if {{![file exists body.msh]}} {{sim_note "NOEXPORT $msg"}}
 }}
@@ -481,9 +569,9 @@ class Lost(Exception):
         self.names = names
 
 
-def finish(case, info, name, names, work, text, part, k, say, job, whole, area, again=False) -> dict:
+def finish(case, info, name, names, work, text, part, k, say, job, whole, area, again=False, see=None) -> dict:
     """运行脚本，读回网格（几何单位）。names: {面编号: 边界名}，whole: 应有的体积，area: {边界名: 应有的面积}。
-    again 表示还可以加密再划：有的面丢了一部分时抛出 Lost。"""
+    again 表示还可以加密再划：有的面丢了一部分时抛出 Lost。see: 一步步的画面（Show）。"""
     p = find.get("icem")
     if not p["usable"]:
         raise SimError(f"ICEM CFD：{p['why']}。可以在“设置”里指定它的位置，或者改用平台自带的开源工具")
@@ -491,13 +579,8 @@ def finish(case, info, name, names, work, text, part, k, say, job, whole, area, 
     sub = Path(p["path"]).parent.parent
     tool = sub / "icemcfd" / "output-interfaces" / ("fluent6.exe" if WIN else "fluent6")
     here = config.ascii_path(work)
-    run(p, work, here, HEAD.format(unit=info["unit"], k=num(k), dir=here.replace("\\", "/")) + text + "\n" + EXPORT.format(walls=" ".join(v for n, v in part.items() if n is not None), tool=plain(tool, root).removesuffix(".exe")), name, say, job)
-    msh = work / "body.msh"
-    if not msh.is_file() and tool.is_file() and (work / "body.uns").is_file():      # 脚本里没有导出成，直接运行它的导出程序
-        runtime.stream([str(tool), "-dom", "body.uns", "./body"], Path(here), env(root), work / "export.log", job=job)
-    if not msh.is_file():
-        raise SimError(f"ICEM CFD 划好了 {name} 的网格，但没有导出成 Fluent 格式。请确认安装 ANSYS 时选了 ICEM CFD 的输出接口（{tool}）")
-    say(f"{name}：读入 ICEM CFD 的网格（{msh.stat().st_size / 1e6:.0f} MB）")
+    script = HEAD.format(unit=info["unit"], k=num(k), dir=here.replace("\\", "/")) + TOOL.format(tool=plain(tool, root).removesuffix(".exe")) + text + "\n" + EXPORT.format(walls=" ".join(v for n, v in part.items() if n is not None))
+    (work / "mesh.tcl").write_text(script, encoding="ascii", newline="\n")
     back = {v: n for n, v in part.items() if n is not None}
     skin = []
 
@@ -512,10 +595,23 @@ def finish(case, info, name, names, work, text, part, k, say, job, whole, area, 
             skin.extend((P * k, T, F))
         f, _ = blocks.nearest(X[:: len(X) // 60 + 1], *skin)
         return names[int(np.bincount(f).argmax())]
-    raw = fluent.read(msh, lambda n: n < 1.05 * max_cells() or _big(name, n))
-    M = fluent.foam(raw, patch)
-    v = M.pop("volume")
-    M["points"] = M["points"] / k
+
+    def read(f):
+        M = fluent.foam(fluent.read(f, lambda n: n < 1.05 * max_cells() or _big(name, n)), patch)
+        M["points"] = M["points"] / k
+        M["patches"] = {n: {"type": "wall", **q} for n, q in M["patches"].items()}
+        return M
+    see.read = read
+    outside.run(p, lambda show: command(p, here, show), work, here, env(root), say, job, name, STEP, see)
+    msh = work / "body.msh"
+    if not msh.is_file() and tool.is_file() and (work / "body.uns").is_file():      # 脚本里没有导出成，直接运行它的导出程序
+        runtime.stream([str(tool), "-dom", "body.uns", "./body"], Path(here), env(root), work / "export.log", job=job)
+    if not msh.is_file():
+        raise SimError(f"ICEM CFD 划好了 {name} 的网格，但没有导出成 Fluent 格式。请确认安装 ANSYS 时选了 ICEM CFD 的输出接口（{tool}）")
+    say(f"{name}：读入 ICEM CFD 的网格（{msh.stat().st_size / 1e6:.0f} MB）")
+    M = read(msh)
+    v = M.pop("volume") / k**3
+    whole /= k**3
     have = fluent.areas(M)
     lack = [n for n, a in area.items() if have.get(n, 0) < 0.85 * a]
     if again and lack and abs(v.sum() / whole - 1) < 0.5:
@@ -527,6 +623,8 @@ def finish(case, info, name, names, work, text, part, k, say, job, whole, area, 
     wrong = {n: have.get(n, 0) / a - 1 for n, a in area.items() if abs(have.get(n, 0) / a - 1) > 0.25}
     if wrong:                                                         # 边界认错了一片，热流和受力都会跟着错
         raise SimError(f"ICEM CFD 划出来的 {name}，" + "、".join(f"边界 {n} 的面积比几何{'大' if x > 0 else '小'} {abs(x) * 100:.0f}%" for n, x in wrong.items()) + "：这些面相对网格太小，没有划准。请把网格加密，或者换一种网格类型")
+    see.finish(M, info["dim"] != "3d", {"单元": trace.cells(M), "边界": len(have), "体积和几何相差": f"{abs(v.sum() / whole - 1) * 100:.2g}%", "长度换算": f"除以 {k:g}" if k != 1 else None})
+    trace.of(say).wait()                                              # 画面要读中间的网格，做完再清理
     for f in ("hex.uns", "tetra.uns", "tetra2.uns", "prism.uns", "work.tin", "prism.tin"):      # 中间文件不留，最后的 body.uns 和 body.msh 留着
         (work / f).unlink(missing_ok=True)
     return M
@@ -549,60 +647,10 @@ def env(root: Path) -> dict:
     return {**os.environ, f"AWP_ROOT{v}": str(root), f"ICEMCFD_ROOT{v}": str(root / "icemcfd")}
 
 
-def run(p, work, here, script, name, say, job):
-    """在后台运行一个脚本。脚本把进度写进 progress.txt，这里一边看一边报告。"""
-    (work / "mesh.tcl").write_text(script, encoding="ascii", newline="\n")
+def command(p, here, show):
+    """启动 ICEM CFD 的命令。"""
     path = f"{here}/mesh.tcl".replace("\\", "/")
-    cmd = [p["path"], "-batch", "-script", path]
+    more = [] if show else ["-batch"]
     if WIN:                                                           # .bat 的路径里常有空格和括号，照 cmd 的规则整个再套一层引号
-        cmd = f'"{os.environ.get("COMSPEC", "cmd.exe")}" /d /s /c ""{p["path"]}" -batch -script {path}"'
-    log, over, at = work / "progress.txt", threading.Event(), {"n": 0, "step": "start"}
-
-    def look():
-        try:
-            rows = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return []
-        for r in rows[at["n"]:]:
-            w = r.split(" ")
-            if w[0] == "AT":
-                at["step"] = w[1]
-                if w[1] != "start":
-                    say(f"{name}：ICEM CFD {STEP.get(w[1], w[1])}")
-            elif w[0] == "BLOCK":
-                say(f"{name}：ICEM CFD 建块 {w[1]}/{w[2]}")
-        at["n"] = len(rows)
-        return rows
-
-    def watch():
-        t, told = time.monotonic(), False
-        while not over.wait(0.5):
-            if not look() and not told and time.monotonic() - t > 60:
-                told = True
-                say(f"{name}：ICEM CFD 启动得比平时久，可能在等许可证。可以再等等，也可以停止，先打开一次 ICEM CFD 看看能不能用")
-    say(f"{name}：启动 {p['name']} {p['version']}")
-    t = threading.Thread(target=watch, daemon=True)
-    t.start()
-    try:
-        code, out = runtime.stream(cmd, Path(here), env(Path(p["root"])), work / "icem.log", job=job)
-    finally:
-        over.set()
-        t.join(5)
-    rows = look()
-    if "DONE" in rows:
-        return rows
-    if t := config.full(where=work):
-        raise SimError("ICEM CFD 没有划完：" + t)
-    bad = next((r for r in rows if r.startswith("FAILED ")), "")
-    if re.search(r"licen[sc]e", out + bad, re.I):
-        raise SimError("ICEM CFD 没有拿到许可证（license）。请先打开一次 ICEM CFD，确认它能正常使用，再回来划网格。\n" + _last(out or bad))
-    if bad:
-        w = bad.split(" ", 2)
-        raise SimError(f"ICEM CFD 在“{STEP.get(w[1], w[1])}”这一步停下了：{w[2][:400] if len(w) > 2 else ''}\n完整记录在 {work}")
-    if not rows:
-        raise SimError(f"ICEM CFD 启动了，但没有执行平台写的脚本（退出码 {code}）。请先打开一次 ICEM CFD，确认它能正常使用。\n" + _last(out))
-    raise SimError(f"ICEM CFD 在“{STEP.get(at['step'], at['step'])}”这一步中途退出了（退出码 {code}）。\n" + _last(out))
-
-
-def _last(t, n=6) -> str:
-    return "\n".join([x for x in t.splitlines() if x.strip()][-n:])[-800:]
+        return f'"{os.environ.get("COMSPEC", "cmd.exe")}" /d /s /c ""{p["path"]}" {" ".join([*more, "-script"])} {path}"'
+    return [p["path"], *more, "-script", path]

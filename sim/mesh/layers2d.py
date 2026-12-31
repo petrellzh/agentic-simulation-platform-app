@@ -395,6 +395,9 @@ def mesh(gmsh, job, ents, body, by_name, scale=1.0):
     wall = {c: g for g in bl["groups"] for n in g["faces"] for c in by_name.get(n, [])}
     M = gmsh.model.mesh
     M.generate(1)
+    if job.get("sweep") is None:
+        from .gmsh_mesh import show
+        show(gmsh, job, "curves", 1, "generate(1)")
     mine = [s for s in ents if body[s] in bl["bodies"]]
     uses = {}
     for s in ents:
@@ -428,12 +431,13 @@ def mesh(gmsh, job, ents, body, by_name, scale=1.0):
     idx = np.zeros(int(tags.max()) + 1, int)
     idx[tags] = np.arange(len(tags))
     nn = {2: 3, 3: 4}
-    cells, inside = {}, {}
+    cells, inside, mark = {}, {}, {}
     names = sorted({body[t] for t in ents})
     get = lambda s: {int(et): idx[np.asarray(c)].reshape(-1, nn[int(et)]) for et, _, c in zip(*M.getElements(2, s))}
     for s in [t for t in ents if t not in mine]:
         for et, c in get(s).items():
             cells.setdefault((names.index(body[s]), et), []).append(c)
+            mark.setdefault((names.index(body[s]), et), []).append(np.zeros(len(c), bool))
     for ns, s in new.items():
         inside[s] = get(ns)
     live = np.unique(np.concatenate([c.ravel() for v in cells.values() for c in v] + [c.ravel() for d in inside.values() for c in d.values()]))
@@ -453,6 +457,7 @@ def mesh(gmsh, job, ents, body, by_name, scale=1.0):
         bi, a = names.index(body[s]), 0.0
         for et, c in d.items():
             cells.setdefault((bi, et), []).append(c)
+            mark.setdefault((bi, et), []).append(np.zeros(len(c), bool))
             y = X[c]
             a += abs(0.5 * cross(y, np.roll(y, -1, 1)).sum())
         if abs(a + r["area"] - r["want"]) > 1e-5 * r["want"]:
@@ -460,6 +465,7 @@ def mesh(gmsh, job, ents, body, by_name, scale=1.0):
         for k, et in (("quads", 3), ("tris", 2)):
             if len(r[k]):
                 cells.setdefault((bi, et), []).append(gid[r[k]])
+                mark.setdefault((bi, et), []).append(np.ones(len(r[k]), bool))
         fe.append(gid[r["edges"]])
         ft.append(r["curve"])
     done = {c for r in R.values() for c in r["curve"].tolist()}
@@ -475,4 +481,4 @@ def mesh(gmsh, job, ents, body, by_name, scale=1.0):
     use = np.unique(np.concatenate([v.ravel() for v in cells.values()]))
     new_id = np.full(len(P), -1)
     new_id[use] = np.arange(len(use))
-    return {"points": np.c_[P[use], np.zeros(len(use))], "cells": {k: new_id[v] for k, v in cells.items()}, "edges": new_id[e], "curve": c, "names": names}
+    return {"points": np.c_[P[use], np.zeros(len(use))], "cells": {k: new_id[v] for k, v in cells.items()}, "edges": new_id[e], "curve": c, "names": names, "layer": {k: np.concatenate(v) for k, v in mark.items()}}

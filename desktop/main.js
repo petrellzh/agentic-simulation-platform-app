@@ -1,12 +1,12 @@
 // 桌面外壳：启动本机服务，开窗口，提供系统对话框、打开文件夹、PDF 导出和菜单
-const { screen, app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, powerSaveBlocker, session, shell, systemPreferences } = require("electron");
+const { screen, app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, Notification, powerSaveBlocker, session, shell, systemPreferences } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const MAC = process.platform === "darwin", WIN = process.platform === "win32", NAME = "Agentic Simulation Platform", VERSION = "1.3.0";
+const MAC = process.platform === "darwin", WIN = process.platform === "win32", NAME = "Agentic Simulation Platform", VERSION = "1.4.0";
 const RES = process.env.SIM_ROOT ? path.dirname(process.env.SIM_ROOT) : process.resourcesPath, ROOT = process.env.SIM_ROOT || path.join(RES, "sim");
 const TOKEN = crypto.randomBytes(24).toString("base64url");
 app.setName(NAME);
@@ -73,11 +73,22 @@ const web = (u) => { if (/^https?:\/\//.test(u) && !u.startsWith(origin())) shel
 
 // ---------------------------------------------------------------- 给界面用的系统功能
 const mine = (f) => (e, ...a) => { if (e.senderFrame?.origin !== origin()) throw new Error("拒绝访问"); return f(...a); };
-const GEO = ["step", "stp", "iges", "igs", "brep", "stl", "obj", "ply"], DATA = ["csv", "txt", "dat", "xlsx", "json"], IMG = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"];
+const GEO = ["step", "stp", "iges", "igs", "brep", "stl", "obj", "ply", "geomTurbo", "geomturbo", "inf", "curve", "crv"], DATA = ["csv", "txt", "dat", "xlsx", "json"], IMG = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"];
 ipcMain.handle("pick", mine(async () => { const r = await dialog.showOpenDialog(win, { title: "导入文件", message: "选择几何、图片或数据文件", properties: ["openFile", "multiSelections"], filters: [{ name: "几何、图片和数据", extensions: [...GEO, ...IMG, ...DATA] }, { name: "几何", extensions: GEO }, { name: "所有文件", extensions: ["*"] }] }); return r.canceled ? [] : r.filePaths; }));
 ipcMain.handle("folder", mine(async (title) => { const r = await dialog.showOpenDialog(win, { title: String(title || "选择文件夹"), message: String(title || ""), defaultPath: app.getPath("downloads"), properties: ["openDirectory", "createDirectory"], buttonLabel: "选择" }); return r.canceled ? null : r.filePaths[0]; }));
 ipcMain.handle("reveal", mine(async (p) => { p = String(p); if (!path.isAbsolute(p) || !fs.existsSync(p)) throw new Error("找不到这个位置"); if (fs.statSync(p).isDirectory()) await shell.openPath(p); else shell.showItemInFolder(p); }));
 ipcMain.handle("mic", mine(() => shell.openExternal(MAC ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" : "ms-settings:privacy-microphone")));      // 打开系统里管麦克风权限的那一页
+// 划网格软件自己的窗口：界面里要实时播放它。只认这几个软件的窗口，别的窗口界面拿不到；mark 记下已经开着的，免得播放成用户以前打开的那一个
+const MESHER = { icem: /\bicem ?cfd\b/i, turbogrid: /\bturbogrid\b/i, numeca: /\bautogrid|\bigg\b|numeca|fine[/™ ]*turbo|fidelity/i }, OTHER = /chrome|edge|firefox|opera|safari|explorer|资源管理器|notepad|记事本|word|excel|powerpoint|wps|pdf|visual studio/i;
+const before = {}; let cast = 0;
+ipcMain.handle("window", mine(async (key, mark) => {
+  if (MAC || process.env.WAYLAND_DISPLAY || !(mark || MESHER[key])) return null;
+  const t = Date.now(), of = (all, k) => all.filter((s) => MESHER[k].test(s.name) && !OTHER.test(s.name) && !s.name.startsWith(NAME)), got = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 0, height: 0 } });
+  if (mark) { for (const k in MESHER) before[k] = { ids: new Set(Date.now() - t < 600 ? of(got, k).map((s) => s.id) : []), at: t }; return null; }      // 列得太慢时，新窗口可能已经混在里面，不能算“以前就开着的”
+  const all = of(got, key);
+  const w = all.find((s) => !before[key]?.ids.has(s.id)) || (Date.now() - (before[key]?.at || 0) > 45000 ? all[0] : null);      // 有的版本会重用同一个窗口：等久了就用已经开着的
+  if (w) cast = Date.now(); return w ? { id: w.id, name: w.name } : null;
+}));
 ipcMain.handle("theme", mine((t) => { nativeTheme.themeSource = { light: "light", dark: "dark" }[t] || "system"; }));
 ipcMain.handle("pdf", mine(async (u, name) => {
   if (!String(u).startsWith(origin() + "/api/projects/")) throw new Error("地址不对");
@@ -132,6 +143,7 @@ app.whenReady().then(async () => {
   // 只有自己的界面能用麦克风（语音输入），不给摄像头；Mac 上第一次用时由系统询问
   const own = (u) => { try { return new URL(u).origin === origin(); } catch { return false; } };
   session.defaultSession.setPermissionRequestHandler(async (_w, p, ok, d) => {
+    if (p === "display-capture") return ok(own(d.requestingUrl || d.securityOrigin || "") && Date.now() - cast < 20000);      // 只给上面刚找到的那个划网格软件的窗口
     if (p !== "media") return ok(["clipboard-sanitized-write", "fullscreen"].includes(p));
     if (!own(d.requestingUrl || d.securityOrigin || "") || !d.mediaTypes?.length || d.mediaTypes.some((x) => x !== "audio")) return ok(false);
     ok(MAC && systemPreferences.getMediaAccessStatus("microphone") !== "granted" ? await systemPreferences.askForMediaAccess("microphone").catch(() => false) : true);

@@ -14,6 +14,7 @@ from sim.agent.loop import Agent, mode
 from sim.config import MAC, WIN, SimError, read_json, to_yaml, write_json
 from sim.foam import free, panel, runtime
 from sim.foam.case import methods
+from sim.mesh import trace
 from sim.pipeline import Case
 from sim.post import curves
 from sim.post.report import KIND, changed, saved
@@ -117,13 +118,13 @@ class Project:
             out["spec"] = {"physics": s["physics"], "transient": bool(s["time"].get("end")), "time": s["time"], "boundaries": {n: {**b, "label": KIND.get(b["type"], b["type"])} for n, b in s["boundaries"].items()}, "bodies": s["bodies"], "materials": {n: {k: v for k, v in (m or {}).items() if isinstance(v, (int, float, str))} for n, m in s["_mat"].items()}, "turbulence": (s.get("turbulence") or {}).get("model"), **self.effective(s), "mesh": s["mesh"], "run": s["run"], "notes": s.get("_note") or [], "structure": s.get("structure")}
         if c.free:
             out["free"] = {**panel.overview(c.dir, out["raw"] or {}), "base": self.rel(c.dir / free.SRC), "stamp": max((f.stat().st_mtime_ns for f in free.files(c.dir).values()), default=0)}
+        out["steps"] = trace.load(c.dir)                              # 划网格的每一步，界面用来回放
         w = read_json(c.dir / "网格" / "info.json")
         if w:
-            L = [b - a for a, b in zip(*info["bbox"])] if info else [1, 1, 1]
             from sim.mesh.plan import made
             from sim.post.auto import close
             w["bodies"] = {n: {**b, "made": made(b)} for n, b in (w.get("bodies") or {}).items()}
-            out["mesh"] = {**w, "cut": L.index(min(L)) if info and info["dim"] == "3d" and w.get("bodies") else None, "near": close(info) if info and info["dim"] != "3d" and w.get("bodies") else None, "seconds": c.state.get("mesh_seconds"), "stamp": (c.dir / "网格" / "info.json").stat().st_mtime}
+            out["mesh"] = {**w, "cut": trace.half(c.dir, info) if info and info["dim"] == "3d" and w.get("bodies") else None, "near": close(info) if info and info["dim"] != "3d" and w.get("bodies") else None, "seconds": c.state.get("mesh_seconds"), "stamp": (c.dir / "网格" / "info.json").stat().st_mtime}
         r = c.run_info
         if r:
             out["run"] = {**{k: v for k, v in r.items() if k not in ("residuals", "monitors")}, "stamp": (c.dir / "计算" / "run.json").stat().st_mtime}

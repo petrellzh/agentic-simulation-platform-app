@@ -92,28 +92,24 @@ class Passage:
 
     def blocks(self, side=36, nose=8, ring=10, across=8, up=14, down=16, span=28, gap=6, first=1e-4, thick=0.24, own=0.0, open=None):
         """返回 {块的名字: (ni, nj, nk, 3)}，j 从轮毂到机匣；没有间隙的块 j 到顶，间隙里的块只有 gap 层。"""
-        if open is None:                                              # 块的角放在哪儿不会把单元挤翻，跟叶片有多斜有关：挨个试
+        if open is None:                                              # 块的角放在哪儿、外圈多厚，单元才不会翻、也不太歪，跟叶片有多斜有关：挨个试
             make = lambda o, h, s=span, g=gap: self.blocks(side, nose, ring, across, up, down, s, g, first, h * thick, own, o)
-            rough, best = lambda o, h: self.flipped(make(o, h, min(span, 8), min(gap, 2))), None      # 挑参数时从轮毂到机匣只取几层，快得多
+            rough, best = lambda o, h: self.flipped(make(o, h, min(span, 4), 1)), None      # 挑参数时从轮毂到机匣只取几层，快得多
             for h in (1, 0.75, 0.5, 0.35, 0.25, 0.18, 0.12):
                 tried = {}
                 for o in (50, 60, 55, 68):
                     tried[o] = rough((o, o), h)
-                    if not sum(tried[o]):
+                    if not sum(n for n, _ in tried[o]) and max(a for _, a in tried[o]) < 78:
                         break
                 o = tuple(min(tried, key=lambda q: tried[q][k]) for k in (0, 1))      # 前缘和尾缘各挑各的
-                if sum(tried[o[0]]) if o[0] == o[1] else sum(rough(o, h)):
-                    continue
-                g = make(o, h)
-                bad = sum(self.flipped(g))                            # 只取几层时没有坏的，全部层未必
-                if best is None or bad < best[0]:
-                    best = (bad, o, h, g)
-                if not bad:
+                n, a = zip(*(tried[o[0]] if o[0] == o[1] else rough(o, h)))
+                if best is None or (sum(n), max(a)) < best[0]:
+                    best = ((sum(n), max(a)), o, h)
+                if best[0] < (0, 78):
                     break
-            if best is None:
-                best = (None, (60, 60), 0.12, make((60, 60), 0.12))
-            g = best[3]
-            self.info["bad"], self.info["open"], self.info["thick"] = sum(self.flipped(g)), *best[1:3]
+            g = make(*best[1:])
+            n, a = zip(*self.flipped(g))
+            self.info |= {"bad": sum(n), "angle": max(a), "open": best[1], "thick": best[2]}
             return g
         ch, N, X = self.ch, self.count, np.linspace(0, 1, 2001)
         h = np.linalg.norm(ch.shroud(X) - ch.hub(X), axis=1)
@@ -142,18 +138,16 @@ class Passage:
 
     @staticmethod
     def flipped(blocks):
-        """翻转的单元有几个：(前半边, 后半边)。"""
-        n = [0, 0]
+        """前半边、后半边各有几个翻转的单元，最大的非正交角是多少：[[几个, 角度], [几个, 角度]]。"""
+        out = [[0, 0.0], [0, 0.0]]
         for k, g in blocks.items():
-            v = volumes(g)
-            b = v * np.sign(v.sum()) <= 0
-            if k.startswith(("up", "down")) and len(k.split()[0]) > 4:
-                n[k.startswith("down")] += int(b.sum())
-            else:
-                h = len(b) // 2
-                n[0] += int(b[:h].sum())
-                n[1] += int(b[h:].sum())
-        return n
+            v, a = volumes(g), slant(g)
+            b, h = v * np.sign(v.sum()) <= 0, len(v) // 2
+            whole = k.startswith(("up", "down")) and len(k.split()[0]) > 4      # 叶片前面的块、后面的块
+            for i, q in ((int(k.startswith("down")), slice(None)),) if whole else ((0, slice(h)), (1, slice(h, None))):
+                out[i][0] += int(b[q].sum())
+                out[i][1] = max(out[i][1], float(a[q].max()))
+        return out
 
     def plane(self, sj, side, nose, ring, across, up, down, first, thick, own, open):
         ch, N, X = self.ch, self.count, np.linspace(0, 1, 2001)
@@ -301,6 +295,24 @@ def volumes(g):
     for q, r in (((1, 0, 0), (1, 1, 0)), ((1, 1, 0), (0, 1, 0)), ((0, 1, 0), (0, 1, 1)), ((0, 1, 1), (0, 0, 1)), ((0, 0, 1), (1, 0, 1)), ((1, 0, 1), (1, 0, 0))):
         v = v + np.einsum("...i,...i->...", np.cross(c[q], c[r]), x)
     return v / 6
+
+
+def slant(g):
+    """每个单元六个面里最歪的一个：和相邻单元中心的连线偏离面的法线多少度。"""
+    n = np.array(g.shape[:3]) - 1
+    cut = lambda i, m: slice(i, i + m)
+    c = sum(g[cut(i, n[0]), cut(j, n[1]), cut(k, n[2])] for i in (0, 1) for j in (0, 1) for k in (0, 1)) / 8
+    out = np.zeros(n)
+    for x in range(3):
+        if n[x] < 2:
+            continue
+        q, m, o = np.moveaxis(g, x, 0)[1:-1], np.moveaxis(c, x, 0), np.moveaxis(out, x, 0)
+        s, d = np.cross(q[:, 1:, 1:] - q[:, :-1, :-1], q[:, :-1, 1:] - q[:, 1:, :-1]), m[1:] - m[:-1]
+        e = np.abs(np.einsum("...i,...i->...", s, d)) / np.maximum(np.linalg.norm(s, axis=-1) * np.linalg.norm(d, axis=-1), 1e-300)
+        a = np.degrees(np.arccos(np.clip(e, 0, 1)))
+        np.maximum(o[:-1], a, out=o[:-1])
+        np.maximum(o[1:], a, out=o[1:])
+    return out
 
 
 WORD = 8                                                              # VTK 自带的 CGNS 库用 64 位整数

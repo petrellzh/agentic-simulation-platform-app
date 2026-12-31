@@ -78,7 +78,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - name: 打开窗口，跑示例
-        run: node tests/installed.mjs "$APP/Contents/MacOS/AgenticSimulationPlatform" shots elbow bracket heatsink flap
+        run: node tests/installed.mjs "$APP/Contents/MacOS/AgenticSimulationPlatform" shots elbow bracket heatsink flap fan
       - name: 用过以后签名仍然完整，没有程序崩溃
         if: always()
         run: |

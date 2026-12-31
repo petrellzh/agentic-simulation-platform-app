@@ -28,18 +28,20 @@ async function frame(u) {
   return b;
 }
 
-/* 选哪一步：want 是用户点的那一步，0 是成品网格，null 是没有点（正在划就跟着走，划完看成品） */
+/* 选哪一步：want 是用户点的那一步，0 是成品网格，null 是没有点（正在划就跟着走，划完看成品）。
+   walk 是跟着走时正在放的那一步：划得比看得快时，每一步也至少停一会儿，挨个放完再停在成品上 */
+const HOLD = 1000;
 export default function Steps({ v, c, pid, on, steps, live, log, name, children }) {
-  const dark = useS((s) => s.dark), [want, setWant] = useState(null), [play, setPlay] = useState(false), [whole, setWhole] = useState(false), [legend, setLegend] = useState([]), [scale, setScale] = useState(null), [load, setLoad] = useState(false), [shown, setShown] = useState(null);
+  const dark = useS((s) => s.dark), [want, setWant] = useState(null), [walk, setWalk] = useState(null), [play, setPlay] = useState(false), [whole, setWhole] = useState(false), [legend, setLegend] = useState([]), [scale, setScale] = useState(null), [load, setLoad] = useState(false), [shown, setShown] = useState(null);
   const seen = useMemo(() => steps.filter((s) => s.file), [steps]), done = c.mesh && !live, bad = !live && (c.status.mesh === "failed" || !c.mesh), last = seen.at(-1);
-  const id = want === 0 && done ? 0 : want && steps.some((s) => s.id === want) ? want : live || bad ? last?.id ?? null : 0;
-  const cur = id ? steps.find((s) => s.id === id) : null, pic = cur && (cur.file ? cur : seen.filter((s) => s.id < cur.id).at(-1)), seq = useRef(0), bar = useRef(), host = document.getElementById("overlay");
-  const was = useRef(live); useEffect(() => { if (live && !was.current) { setWant(null); setPlay(false); } was.current = live; }, [live]);
+  const id = want === 0 && done ? 0 : want && steps.some((s) => s.id === want) ? want : walk && seen.some((s) => s.id === walk) ? walk : live || bad ? last?.id ?? null : 0;
+  const cur = id ? steps.find((s) => s.id === id) : null, pic = cur && (cur.file ? cur : seen.filter((s) => s.id < cur.id).at(-1)), seq = useRef(0), since = useRef(0), bar = useRef(), host = document.getElementById("overlay");
+  const was = useRef(live); useEffect(() => { if (live && !was.current) { setWant(null); setPlay(false); setWalk(null); } was.current = live; }, [live]);
   const u = pic ? url(pid, name, pic) : null;
   useEffect(() => {
     if (!u) return;
     const n = ++seq.current; setLoad(true);
-    frame(u).then((b) => { if (n !== seq.current) return; const p = unpack(b); on.current = {}; v.setClip(null); setLegend(v.stage(p, { dark, whole, wipe: true })); setScale(p.head.scale); setShown(pic.id); }).catch((e) => n === seq.current && toast(e.message)).finally(() => n === seq.current && setLoad(false));
+    frame(u).then((b) => { if (n !== seq.current) return; const p = unpack(b); on.current = {}; v.setClip(null); setLegend(v.stage(p, { dark, whole, wipe: true })); setScale(p.head.scale); setShown(pic.id); since.current = Date.now(); }).catch((e) => n === seq.current && toast(e.message)).finally(() => n === seq.current && setLoad(false));
     return () => { seq.current++; };
   }, [v, u, dark]);
   useEffect(() => { if (!u) { setLegend([]); setScale(null); setShown(null); } }, [u]);
@@ -51,8 +53,17 @@ export default function Steps({ v, c, pid, on, steps, live, log, name, children 
     if (next) frame(url(pid, name, next)).catch(() => {});
     return () => clearTimeout(h);
   }, [play, shown, pic?.id, seen.length]);
-  useEffect(() => { const b = bar.current, e = b?.querySelector(live && want === null ? ".run" : ".on") || b?.querySelector(".on"); if (e) { const x = e.getBoundingClientRect(), y = b.getBoundingClientRect(), w = x.width + 8, d = Math.min(x.left - w - y.left, 0) || Math.max(x.right + w - y.right, 0); if (d) b.scrollBy({ left: d, behavior: "smooth" }); } }, [id, steps]);      // 不能用 scrollIntoView：它会把外面的画面也一起推走
-  const go = (k) => { setPlay(false); setWant(live && k === last?.id ? null : k); }, start = () => { if (play) return setPlay(false); setWant(seen[0].id); setPlay(true); };
+  useEffect(() => {
+    if (want !== null || play || !seen.length) return;
+    if (walk === null) { if (live) { const t = Date.now() / 1000 - 4; setWalk((seen.find((s) => (s.start || 0) + (s.seconds || 0) > t) || last).id); } return; }      // 划到一半才打开这一页：从刚做完的那一步看起
+    const i = seen.findIndex((s) => s.id === walk), next = seen[i + 1];
+    if (i < 0) return setWalk(null);
+    if (shown !== walk || !next && live) return;                      // 画面还没出来，或者已经追上了
+    const h = setTimeout(() => setWalk(next ? next.id : null), Math.max(HOLD - (Date.now() - since.current), 0)); if (next) frame(url(pid, name, next)).catch(() => {});
+    return () => clearTimeout(h);
+  }, [want, play, live, walk, shown, seen]);
+  useEffect(() => { const b = bar.current, e = b?.querySelector(live && want === null && (!walk || walk === last?.id) ? ".run" : ".on") || b?.querySelector(".on"); if (e) { const x = e.getBoundingClientRect(), y = b.getBoundingClientRect(), w = x.width + 8, d = Math.min(x.left - w - y.left, 0) || Math.max(x.right + w - y.right, 0); if (d) b.scrollBy({ left: d, behavior: "smooth" }); } }, [id, steps]);      // 不能用 scrollIntoView：它会把外面的画面也一起推走
+  const go = (k) => { setPlay(false); setWalk(null); setWant(live && k === last?.id ? null : k); }, start = () => { if (play) return setPlay(false); setWant(seen[0].id); setPlay(true); };
   const runs = useMemo(() => { const m = new Map(); for (const s of steps) { const k = s.run + "|" + s.body; if (!m.has(k)) m.set(k, { body: s.body, tool: s.tool, list: [] }); m.get(k).list.push(s); } return [...m.values()]; }, [steps]), many = new Set(runs.filter((r) => r.list[0].key !== "check").map((r) => r.body)).size > 1;
   const no = new Map(steps.map((s, i) => [s.id, i + 1])), busyStep = steps.find((s) => s.state === "run"), Final = children;
   // 正在用外面的软件划：把它的窗口放到画面旁边。用户在看前面某一步时，放那一步当时的样子
@@ -64,7 +75,7 @@ export default function Steps({ v, c, pid, on, steps, live, log, name, children 
         {pic?.both && cur && <Seg small value={whole} items={[[false, "剖开"], [true, "整体"]]} onChange={setWhole} />}
         {live && want !== null && <Btn small icon={Radio} onClick={() => { setPlay(false); setWant(null); }}>跟着进度走</Btn>}</div>
       <div className="st-row">{seen.length > 1 && <button className="st-play" title={play ? "停在这一步" : "从头回放"} aria-label={play ? "停在这一步" : "从头回放"} onClick={start}>{play ? <Pause size={15} /> : <Play size={15} />}</button>}
-        <div className="st-bar" ref={bar}>{runs.map((r, i) => <div className="st-run" key={i}>{r.list[0].key !== "check" && <span className="st-tool" title={r.tool}>{many ? `${r.body}：${r.tool}` : r.tool}</span>}<div>{r.list.map((s) => <button key={s.id} className={`st ${s.state}${id === s.id ? " on" : ""}`} disabled={s.state === "wait"} onClick={() => go(s.id)} title={s.why}><i>{s.state === "run" || s.state === "draw" ? <Spin /> : s.state === "fail" ? <CircleAlert size={13} /> : no.get(s.id)}</i><span>{s.title}</span></button>)}</div></div>)}
+        <div className="st-bar" ref={bar}>{runs.map((r, i) => <div className="st-run" key={i}>{r.list[0].key !== "check" && <span className="st-tool" title={tools(r)}>{many ? `${r.body}：${tools(r)}` : tools(r)}</span>}<div>{r.list.map((s) => <button key={s.id} className={`st ${s.state}${id === s.id ? " on" : ""}`} disabled={s.state === "wait"} onClick={() => go(s.id)} title={s.why}><i>{s.state === "run" || s.state === "draw" ? <Spin /> : s.state === "fail" ? <CircleAlert size={13} /> : no.get(s.id)}</i><span>{s.title}</span></button>)}</div></div>)}
           {(done || !live && c.mesh) && <div className="st-run"><div><button className={"st end" + (id === 0 ? " on" : "")} onClick={() => go(0)}><i><Grid3x3 size={13} /></i><span>成品网格</span></button></div></div>}</div></div>
     </div>
     {side && prog && createPortal(<Cast key={prog + at.run} pid={pid} name={name} which={prog} steps={steps} size={size} setSize={setSize} hide={!!shot} />, side)}
@@ -82,10 +93,12 @@ function Side({ s, name, pid, no, n, legend, live, log, now, many }) {
     {live && <div className="st-now"><header><Spin /><b>{now ? `正在做：${now.title}` : "正在划网格"}</b>{now && <Clock key={now.id} from={now.start} />}</header>{now && <p className="mute sm">{[many && now.body, now.tool].filter(Boolean).join("，")}</p>}<pre ref={box}>{log.join("\n") || "正在准备"}</pre></div>}
     {s && <><div className="st-head"><small className="mute">{`第 ${no.get(s.id)} 步${live ? "" : `，共 ${n} 步`}`}</small><h3>{s.title}</h3><p>{s.why}</p>{s.note && <p className={s.state === "fail" ? "bad" : "note0"}>{s.note}</p>}</div>
       <Fold title="这一步的结果" open><dl className="kv num">{s.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}<div><dt>用时</dt><dd>{s.state === "run" ? "正在做" : sec(s.seconds)}</dd></div></dl></Fold>
-      <Fold title="用的工具" open><dl className="kv"><div><dt>部件</dt><dd>{s.body}</dd></div><div><dt>工具</dt><dd>{s.tool}</dd></div>{s.cmd && <div><dt>运行</dt><dd><code>{s.cmd}</code></dd></div>}</dl>{(s.files || []).map((f) => <button key={f} className="link st-file" title={f} onClick={() => open(f)}><ExternalLink size={12} /><span>{f.split("/").at(-1)}</span></button>)}</Fold>
+      <Fold title="用的工具" open><dl className="kv">{s.body && <div><dt>部件</dt><dd>{s.body}</dd></div>}<div><dt>工具</dt><dd>{s.tool}</dd></div>{s.cmd && <div><dt>运行</dt><dd><code>{s.cmd}</code></dd></div>}</dl>{(s.files || []).map((f) => <button key={f} className="link st-file" title={f} onClick={() => open(f)}><ExternalLink size={12} /><span>{f.split("/").at(-1)}</span></button>)}</Fold>
       {legend.length > 0 && <Fold title="颜色" open><div className="faces">{legend.map((q) => <div className="row face" key={q.name}><i className="sw" style={{ background: q.color }} /><span className="nm">{q.name}</span></div>)}</div></Fold>}</>}
   </aside>;
 }
+// 一组步骤用到的程序，按先后写出来
+const tools = (r) => [...new Set(r.list.map((s) => s.tool).filter((t) => t && t !== "checkMesh" && t !== "OpenFOAM"))].join(" → ") || r.tool;
 function Clock({ from }) {
   const [t, setT] = useState(Date.now()); useEffect(() => { const h = setInterval(() => setT(Date.now()), 500); return () => clearInterval(h); }, []);
   return <span className="num mute sm">{dur(Math.max(t / 1000 - (from || t / 1000), 0))}</span>;

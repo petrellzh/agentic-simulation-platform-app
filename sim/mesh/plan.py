@@ -185,7 +185,7 @@ def _start(case, info, spec, plan, bodies, tool, keys, say, size=True):
     mine = [i for i, f in enumerate(items) if set(names) & set(f["bodies"])]
     L = np.ptp(np.array(info["bbox"] if len(bodies) > 1 else bodies[0]["bbox"]), axis=0)
     one = names[0] if len(names) == 1 else None
-    rec.stage("geometry", lambda p: p.geometry(case, one), {"面" if info["dim"] == "3d" else "边": len(mine), "长宽高" if info["dim"] == "3d" else "长宽": "×".join(f"{x:.4g}" for x in (L if info["dim"] == "3d" else L[:2])) + f" {unit}"})
+    rec.stage("geometry", lambda p: p.geometry(case, one), {"面" if info["dim"] == "3d" else "边": len(mine), "长宽高" if info["dim"] == "3d" else "长宽": trace.span(L if info["dim"] == "3d" else L[:2], unit)})
     if not size:
         return
     want, h, boxes, lay = {}, max(plan[n]["size"] for n in names), [], []
@@ -200,7 +200,7 @@ def _start(case, info, spec, plan, bodies, tool, keys, say, size=True):
         except SimError:                                              # 设置里缺东西：真正用到的时候再说清楚
             pass
         want.update({i: p["size"] for i in mine if i not in want and b["name"] in items[i]["bodies"]})
-    rec.stage("size", lambda p: (p.sizes(case, one, want, h), [p.box(*q) for q in boxes]), {"整体大小": f"{h:.4g} {unit}", "最细的面": f"{min([h, *want.values()]):.3g} {unit}", "边界层": f"{max(g['n'] for g in lay)} 层，第一层 {min(g['first'] for g in lay):.3g} {unit}" if lay else None, "加密区": f"{len(boxes)} 个" if boxes else None})
+    rec.stage("size", lambda p: (p.sizes(case, one, want, h), [p.box(*q) for q in boxes]), {"整体大小": trace.span([h], unit), "最细的面": f"{min([h, *want.values()]):.3g} {unit}", "边界层": f"{max(g['n'] for g in lay)} 层，第一层 {min(g['first'] for g in lay):.3g} {unit}" if lay else None, "加密区": f"{len(boxes)} 个" if boxes else None})
 
 
 def _make(case, info, spec, out, say, job) -> dict:
@@ -805,6 +805,7 @@ def compare(case, info, spec, name, q, t):
     if wanted(spec, {"name": name}) in passage.WAY:      # 周期面放在哪里由那个软件自己定
         for k in ("per1", "per2"):
             want.pop(info["blades"][name]["names"][k], None)
+        passage.together(info["blades"][name]["names"], have, want)
     far = {x: have.get(x, 0) / a - 1 for x, a in want.items() if a > 0}
     v, b = re.search(r"Total volume = ([\d.eE+-]*\d)", t), next(b for b in info["bodies"] if b["name"] == name)
     vol = float(v[1]) / (b["volume"] * s**3) - 1 if v and b.get("volume") else 0.0

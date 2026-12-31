@@ -10,7 +10,7 @@
 - `r.flow("inlet")` 质量流量 kg/s，`r.volume_flow("inlet")` 体积流量 m³/s（流进为正）；`r.bulk("T", "outlet")` 流量加权平均；`r.force("ball")["total"]` 受力 N，`r.force(["blade", "hub"], center=[0, 0, 0])["moment"]` 力矩 N·m（转动部件的扭矩、轴功率、效率，结果摘要里已经有了）；`r.heat("hot")` 热量 W；`r.integral("q", "hot")` 面积分；`r.area("hot")` m²
 - 分布曲线 `r.xy(场, 位置, x=横坐标)`，返回的东西直接交给 chart。位置：面名（二维是连好的曲线，三维是散点）、`{"line": [[0,0,0],[100,0,0]]}`、`{"arc": {"center": [0,0,0], "radius": 60, "axis": "z"}}`、`{"slice": {"axis": "x", "at": 50}}`；横坐标 "x" "y" "z" "s"（沿线长度）"r" "angle"（绕中心的角度，center=[…]）、方向 [1,1,0] 或另一个场名；三维散点加 bins=40 分段取平均
 - 沿程变化 `r.along("p", "x", n=40, weight="mass")`：垂直于 x 切 40 个截面，每个截面取平均（mass 是按质量流量加权，算压降、混合温度用它）
-- 积分报表 `rep = r.report("p", ["inlet", "outlet"])`，位置也可以是切面、`{"iso": {"field": "T", "value": 60}}` 等值面，不写是体积积分。每行有 area、mean、mass_mean、min、max、std、integral、mass_flow、volume_flow、uniformity（均匀性，1 是完全均匀），取数 rep["outlet"]["mean"]，print(rep) 是整张表
+- 积分报表 `rep = r.report("p", ["inlet", "outlet"])`，位置也可以是切面、`{"iso": {"field": "T", "value": 60}}` 等值面，不写是体积积分。每行有 area、mean、mass_mean、min、max、std、integral、mass_flow、volume_flow、uniformity（均匀性，1 是完全均匀），取数 rep["outlet"]["mean"]，print(rep) 是整张表。几个切面一起取：`r.report("Ut", [{"slice": {"axis": "z", "at": 10}}, {"slice": {"axis": "z", "at": 30}}])`，每个一行，逐行用 rep["rows"].items()
 - `r.histogram("yPlus", "wing", bins=20)` 分布的百分比；`r.projected("car", "x")` 沿 x 看的投影面积 m²（算阻力系数用）
 - `r.timeline("T", [x,y,z])`、`r.timeline("p", "wall", "max")` 用保存的各帧算随时间的变化；`s = r.spectrum("cyl.Cl")` 监测曲线的频谱，主要频率在 s["peaks"][0]["f"]
 - `r.section([x, y, z], "z")` 固体过这一点、法向为 z 的截面上的内力：轴力、剪力、弯矩、扭矩、名义应力（print 出来就是一句话；取数用 ["N"]、["V"]、["M"]、["axial"]、["max"]、["min"]，N、N·m、MPa）。第一个参数只写一个数就是整个切面

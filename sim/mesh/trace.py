@@ -831,6 +831,14 @@ def big(n) -> bool:
     return n * 300 > 0.12 * config.memory() * 1e9
 
 
+def span(v, unit) -> str:
+    """长、宽、高给人看的写法：很大的换成米，不写成 5.08e+04 mm。"""
+    k = {"mm": 1000, "cm": 100}.get(unit)
+    if k and max(v) >= 1e4:
+        v, unit = [x / k for x in v], "m"
+    return "×".join(f"{x:.0f}" if x >= 1e4 else f"{x:.4g}" for x in v) + f" {unit}"
+
+
 def count(n) -> str:
     return f"{n / 1e4:.1f} 万" if n >= 1e4 else f"{n:,}"
 

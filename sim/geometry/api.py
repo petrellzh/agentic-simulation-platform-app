@@ -348,13 +348,15 @@ def naca(code="0012", chord=100.0, n=80, alpha=0.0, closed=True):
     return [tuple(q) for q in pts @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])]
 
 
-def blade_row(hub, shroud=None, sections=None, blades=None, tip=None, root=None, extend=None, names=None):
+def blade_row(hub, shroud=None, sections=None, blades=None, tip=None, root=None, extend=None, wheel=None, names=None):
     """叶轮机械的一排叶片：返回一个叶片通道的流体域，接着写 fluid("air", ...)。转轴必须是 Z 轴。
     hub、shroud  轮毂线、机匣线，(z, r) 点，从进口到出口；叶片前后各留 0.5～1 倍弦长
     sections     叶型，从轮毂到机匣至少两个截面，每个是一圈 (x, y, z) 点。用 blade_section、blade_angles 生成，也可以自己给
     blades       叶片数；tip、root 是叶片和机匣、轮毂之间的间隙，写一个数或 (前缘, 尾缘)
     也可以直接用导入的叶片文件：blade_row(load("rotor.geomTurbo"), tip=0.3)
     extend=(1, 1.5)  通道只取叶片前后这么多倍的子午弦长（不够长时顺着延长）；不写就用整条线，文件里有几排叶片时取到相邻叶片中间
+    wheel=(前, 后)   轮毂、机匣上，叶片前、后各有几倍子午弦长跟着叶片转，再往外单独成面 hub_in、shroud_in、hub_out、shroud_out（不转的壁面）；
+                 None 是那一头不分。不写时，离心、向心叶轮在半径大的那一头紧挨着叶片分开，轴流不分；wheel=False 都不分
     各个面自动起名 inlet、outlet、hub、shroud、blade、per1、per2；names={"shroud": "casing"} 改名。
     per1、per2 是周期面：边界写 type: periodic、pair、axis: [0, 0, 1]、angle: 360/叶片数。"""
     from . import blades as B
@@ -363,12 +365,15 @@ def blade_row(hub, shroud=None, sections=None, blades=None, tip=None, root=None,
     if any(q.get(k) is None for k in ("hub", "shroud", "sections", "count")):
         _bad("blade_row 要给 hub、shroud、sections、blades 四样，或者一个 load() 读进来的叶片文件")
     h, s = B.trim(q["hub"], q["shroud"], q["sections"], extend, q.get("other") or [])
-    b = B.Blades(h, s, q["sections"], q["count"], q["tip"], q["root"], q.get("label") or "Blade 1", q.get("rpm"))
+    b = B.Blades(h, s, q["sections"], q["count"], q["tip"], q["root"], q.get("label") or "Blade 1", q.get("rpm"), wheel)
     w = b.solid()
     M.blades.append(b)
     M.notes.extend(b.notes)
     label = {**B.NAMES, **(names or {})}
-    for k in ("inlet", "outlet", "hub", "shroud", "per1", "per2", "blade"):
+    label.update({k: (names or {}).get(k) or f"{label[k.split('_')[0]]}_{k.split('_')[1]}" for k in b.cuts})
+    if b.cuts:
+        M.notes.append(f"叶片外面那一段流道，轮毂、机匣单独叫 {'、'.join(label[k] for k in b.cuts)}：它们是固定的壁面，不跟着转，不要写进 rotating 的 walls。想整段都跟着转就写 wheel=False")
+    for k in ("inlet", "outlet", "hub", "shroud", *b.cuts, "per1", "per2", "blade"):
         M.rules.append({"label": _name_ok(label[k]), "select": None, "on": None, "near": None, "where": lambda f, k=k: b.which(f.p) == k, "of": None})
     b.names, b.volume = label, B.volume(w.val())
     M.notes.append(f"叶片通道：{b.count} 个叶片，取其中一个通道。{label['per1']} 绕 Z 轴转 {360 / b.count:g}° 就是 {label['per2']}，边界写 {label['per1']}: {{type: periodic, pair: {label['per2']}, axis: [0, 0, 1], angle: {360 / b.count:g}}}" + (f"；文件里的转速是 {b.rpm:g} rpm" if b.rpm else ""))

@@ -10,5 +10,5 @@
 - 可压缩（马赫数 > 0.3）：compressible: true，入口给 total_pressure + temperature（总温），出口给 pressure（表压，相对 101325 Pa）。
 - 马赫数超过 1、有激波：numerics: {solver: density}，写法见专题 methods 的“密度基”，算完和斜激波、正激波公式核对。
 - 多相流、自由液面、空化、燃烧、化学反应、颗粒：用 openfoam 工具，先读专题 openfoam 和 solvers。
-- 旋转机械：稳态用 rotating，区域半径取比叶轮大一点、和外壳之间留间隙；叶片面写进 walls。只算一个叶片通道时（几何用 blade_row 建）不写 radius，整个通道一起转，walls 写 [hub, blade]，机匣不转；两侧的周期面 per1、per2 会自动设好。
+- 旋转机械：稳态用 rotating，区域半径取比叶轮大一点、和外壳之间留间隙；叶片面写进 walls。只算一个叶片通道时（几何用 blade_row 建）不写 radius，整个通道一起转，walls 写 [hub, blade]，机匣不转（闭式叶轮的前盖板跟着转，再加上 shroud）；hub_out、shroud_out 是叶轮外面固定的壁面，不要写进去；两侧的周期面 per1、per2 会自动设好。
 - 校核用的经验值：充分发展层流圆管 f = 64/Re；光滑管湍流 f ≈ 0.316 Re^-0.25（Re < 1e5）；圆柱 Cd：Re=100 约 1.35，1e3～1e5 约 1.0～1.2，St ≈ 0.2；球 Cd：Re=100 约 1.09，1e4 约 0.4；平板层流 Cf = 1.328/√Re，湍流 Cf ≈ 0.074 Re^-0.2；NACA0012 小攻角 Cl ≈ 0.11/度，Re=6e6、0° 时 Cd ≈ 0.008。

@@ -528,7 +528,18 @@ def _even(v, w):
 
 
 def report(r, field, at=None, time=None, part=None):
-    """积分报表。at 是几个面时每个面一行，再加一行合计；切面、等值面一行；不给 at 时每个部件一行。"""
+    """积分报表。at 是几个面时每个面一行，再加一行合计；切面、等值面一行；几个切面、面混在一个列表里时每个一行；不给 at 时每个部件一行。"""
+    if isinstance(at, (list, tuple)) and any(isinstance(x, dict) for x in at):
+        from .figures import at_of
+        out, rows = None, {}
+        for x in at:
+            q, name = at_of(r, x)
+            o = report(r, field, q, time, part)
+            if out is not None and o["kind"] != out["kind"]:
+                raise SimError("线和面的单位不一样，分两次取")
+            out = out or o
+            rows.update({n if isinstance(x, str) else name if len(o["rows"]) == 1 else f"{name}，{n}": d for n, d in o["rows"].items()})
+        return Report({**out, "rows": rows})
     a, c = r._split(field)
     u, rows, tail = r.F[a].unit, {}, "" if r.dim != "2d" else "/m"
     one = lambda s: f"{u}·{s}" if u else s

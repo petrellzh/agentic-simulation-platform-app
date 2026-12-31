@@ -214,8 +214,8 @@ def _turn(shape, start, angle):
 class Blades:
     """一排叶片的全部数据。sections 从轮毂往机匣排，每个是一圈 (x, y, z) 点；tip、root 是机匣侧、轮毂侧的间隙 (前缘, 尾缘)。"""
 
-    def __init__(self, hub, shroud, sections, count, tip=0, root=0, label="Blade 1", rpm=None):
-        self.ch, self.count, self.label, self.rpm = Channel(hub, shroud), int(count), label, rpm
+    def __init__(self, hub, shroud, sections, count, tip=0, root=0, label="Blade 1", rpm=None, wheel=None):
+        self.ch, self.count, self.label, self.rpm, self.wheel, self.cuts = Channel(hub, shroud), int(count), label, rpm, wheel, {}
         if self.count < 1:
             _bad("叶片数 blades 至少是 1")
         if len(sections) < 2:
@@ -369,7 +369,8 @@ class Blades:
         a, b = min(q.min() for q in lead), max(q.max() for q in lead)
         if a < 1e-3 or b > 1 - 1e-3:
             _bad("叶片伸到进口或出口外面了。把轮毂线和机匣线往上游、下游延长，一般前后各留 0.5～1 倍弦长")
-        t = np.unique(np.r_[np.linspace(0, a, 22), np.linspace(a, b, 45), np.linspace(b, 1, 22)])
+        self.cuts = self._ends(lead[0], lead[2])
+        t = np.unique(np.r_[np.linspace(0, a, 22), np.linspace(a, b, 45), np.linspace(b, 1, 22), list(self.cuts.values())])
         self.t, self.spans, self.cam = t, spans, self._camber(skin, t, spans)
         tt, ss = np.meshgrid(t, spans, indexing="ij")
         zr = ch.at(tt.ravel(), ss.ravel()).reshape(*tt.shape, 2)
@@ -406,7 +407,58 @@ class Blades:
         if not got or len(got) > 1 and got[1].Volume() > 1e-6 * got[0].Volume():
             _bad(f"从通道里挖掉叶片以后得到 {len(got)} 块，应该是一块。检查叶片有没有把通道堵死、间隙有没有写错")
         self.blade = blade
-        return cq.Workplane(obj=got[0])
+        return cq.Workplane(obj=self._ring(got[0]) if self.cuts else got[0])
+
+    def _ends(self, hub, shroud):
+        """轮子到哪里为止。流道里叶片以外、不跟着转的那一段，轮毂、机匣要单独成面，不然算扭矩时会多算。返回 {"hub_out": t, "shroud_out": t, …}。
+        wheel 不写：离心、向心的叶轮在半径大的那一头分开，那里接的是固定的扩压段、蜗壳；轴流不分。False：不分。
+        (前, 后)：叶片前、后各留几倍子午弦长算轮子的，None 是那一头不分。"""
+        A, B = (hub.min(), shroud.min()), (hub.max(), shroud.max())    # 前缘、尾缘在轮毂、机匣上的位置
+        w, chord, lines = self.wheel, float(np.mean(B) - np.mean(A)), (self.ch.hub, self.ch.shroud)
+        if w is None or w is True:
+            r0, r1 = (np.mean([f(x)[1] for f, x in zip(lines, T)]) for T in (A, B))
+            d = sum(f.slope(x) / np.linalg.norm(f.slope(x)) for f, x in zip(lines, B if r1 > r0 else A))
+            w = (None, None) if max(r0, r1) < 1.1 * min(r0, r1) or abs(d[1]) < abs(d[0]) else (None, 0.02) if r1 > r0 else (0.02, None)
+        elif w is False:
+            w = (None, None)
+        w = w if isinstance(w, (list, tuple)) else (w, w)
+        if len(w) != 2 or any(x is not None and not 0 <= float(x) < 5 for x in w):
+            _bad("wheel 写 (前, 后)：叶片前、后各有几倍子午弦长跟着叶片转，如 (0.1, 0.02)；写 None 是那一头整个跟着转，写 False 是全都跟着转")
+        out = {}
+        for end, T, g, s in (("in", A, w[0], -1), ("out", B, w[1], 1)):
+            for n, x in zip(("hub", "shroud"), T):
+                x = float(x + s * max(float(g), 0.01) * chord) if g is not None else -1
+                if 0.02 < x < 0.98:                                   # 外面还剩一小段才分
+                    out[f"{n}_{end}"] = x
+        return out
+
+    def _ring(self, solid):
+        """在轮毂面、机匣面上切出一圈分界线，形状不变。"""
+        import cadquery as cq
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+        from OCP.TopTools import TopTools_ListOfShape
+        a, want = TopTools_ListOfShape(), len(solid.Faces()) + len(self.cuts)
+        a.Append(solid.wrapped)
+        for whole, loose in ((False, 0), (False, 1e-5), (True, 1e-5), (True, 0)):      # 正好从一侧周期面到另一侧的一段弧；不行就用整个圆、放宽一点误差
+            b = TopTools_ListOfShape()
+            for k, t in self.cuts.items():
+                s = 0.0 if k.startswith("hub") else 1.0
+                (z, r), th = self.ch.at(np.array([t]), np.array([s]))[0], float(self.camber([t], [s])[0]) + math.pi      # 圆的接头放在通道背面
+                c = gp_Circ(gp_Ax2(gp_Pnt(0, 0, float(z)), gp_Dir(0, 0, 1), gp_Dir(math.cos(th), math.sin(th), 0)), float(r))
+                b.Append((BRepBuilderAPI_MakeEdge(c) if whole or self.count == 1 else BRepBuilderAPI_MakeEdge(c, math.pi - self.pitch / 2, math.pi + self.pitch / 2)).Edge())
+            mk = BRepAlgoAPI_Splitter()
+            mk.SetArguments(a)
+            mk.SetTools(b)
+            mk.SetFuzzyValue(loose * self.ch.length)
+            mk.Build()
+            got = cq.Shape.cast(mk.Shape()).Solids() if mk.IsDone() else []
+            if len(got) == 1 and len(got[0].Faces()) == want and got[0].isValid():
+                return got[0]
+        self.cuts = {}
+        self.notes.append("没能把叶轮和它外面的固定壁面分开，轮毂、机匣各是一整个面。这时算出来的扭矩会带上外面那一段")
+        return solid
 
     def _lid(self, x, end, gap, a, b):
         """叶片这一端停在哪里：没有间隙时伸到流道外面叶高的 3.5%。"""
@@ -425,14 +477,14 @@ class Blades:
         return RegularGridInterpolator((self.t, self.spans), self.cam, bounds_error=False, fill_value=None)(np.c_[np.clip(t, 0, 1), np.clip(s, 0, 1)])
 
     def which(self, P):
-        """通道表面上的一片点属于哪个面：inlet、outlet、hub、shroud、per1、per2、blade。"""
+        """通道表面上的一片点属于哪个面：inlet、outlet、hub、shroud、per1、per2、blade，还有轮子以外的 hub_out 这些。"""
         zr, th = polar(P)
         t, s = self.ch.find(zr)
         L, tol = self.ch.length, 0.01 * self.ch.span                  # 曲面是穿过一排点的样条，和流道线差千分之几很正常
         for name, d, gap in (("hub", np.abs(s), self.root), ("shroud", np.abs(s - 1), self.tip)):
             d = d * self.ch.span
             if d.max() < tol and (max(gap) <= 0 or np.median(d) < max(gap) / 4):      # 有间隙时，叶片的端面离它也很近
-                return name
+                return self.part(name, np.array([(t.min() + t.max()) / 2]))[0]
         if np.abs(t).max() * L < tol:
             return "inlet"
         if np.abs(t - 1).max() * L < tol:
@@ -441,6 +493,14 @@ class Blades:
         if np.median(np.abs(np.abs(d) - 1)) < 0.02:
             return "per2" if np.median(d) > 0 else "per1"
         return "blade"
+
+    def part(self, name, t):
+        """轮毂（机匣）上 t 处属于轮子还是外面固定的那一段。"""
+        out = np.full(len(t), name, object)
+        for end, s in (("in", -1), ("out", 1)):
+            if f"{name}_{end}" in self.cuts:
+                out[s * (np.asarray(t) - self.cuts[f"{name}_{end}"]) > 0] = f"{name}_{end}"
+        return out
 
     def lead(self):
         """叶高一半处前缘的半径、叶片角度（从子午方向量起，偏向 +θ 为正，度），以及进口截面和前缘截面的面积比。用来核对转向。"""
@@ -455,7 +515,7 @@ class Blades:
         """存下来给划网格的软件用。长度是几何单位。"""
         r = lambda a: np.round(np.asarray(a, float), 9).tolist()
         x = np.linspace(0, 1, 201)
-        return {"unit": unit, "count": self.count, "label": self.label, "hub": r(self.ch.hub(x)), "shroud": r(self.ch.shroud(x)), "tip": self.tip, "root": self.root, "rpm": self.rpm,
+        return {"unit": unit, "count": self.count, "label": self.label, "hub": r(self.ch.hub(x)), "shroud": r(self.ch.shroud(x)), "tip": self.tip, "root": self.root, "rpm": self.rpm, "cuts": self.cuts,
                 "sections": [{"span": round(float(q.s.mean()), 5), "le": int(q.le), "te": int(q.te), "points": r(q.P)} for q in self.sections]}
 
 

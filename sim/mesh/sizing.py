@@ -227,7 +227,7 @@ def plan(case, info, spec, body, quality="medium", base=None, max_level=6):
         h = min(h, ext.max() / 10)
         row = (info.get("blades") or {}).get(body)
         if row:                                                       # 叶片通道：外形很大，流道可能很窄，按流道的平均宽度、高度定
-            at = lambda *k: [i for i, f in enumerate(items) if f["name"] in [row["names"][x] for x in k]]
+            at = lambda *k: [i for i, f in enumerate(items) if f["name"] in [n for x, n in row["names"].items() if x.split("_")[0] in k]]
             A = lambda *k: sum(items[i]["area"] for i in at(*k))
             h = min(h, min(b["volume"] / A("per1"), 2 * b["volume"] / A("hub", "shroud")) / q["base"])
             thick = gaps(case, info, body, behind=True, n=99)

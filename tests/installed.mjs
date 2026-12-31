@@ -101,7 +101,7 @@ const sol = await api("GET", "/api/solvers"); if (!check(done && done[0] === 3 &
 await click("下一步"); await click("开始使用"); await sleep(1); await shot("首页");
 const st = await api("GET", "/api/state"); say(`用 ${st.cores} 核（共 ${st.all_cores} 核），内存 ${st.memory.toFixed(0)} GB，数据放在 ${st.data}`); say("三维显示：", await js(`const g=document.createElement("canvas").getContext("webgl2");if(!g)return "不支持 WebGL2";const e=g.getExtension("WEBGL_debug_renderer_info");return g.getParameter(e?e.UNMASKED_RENDERER_WEBGL:g.RENDERER)`));
 
-let last; for (const n of names.length ? names : ["elbow"]) try { last = await example(n); } catch (e) { check(false, `示例 ${n}：${e.message}`); await shot(`${n}-没有成功`).catch(() => {}); }
+let last; for (const n of names.length ? names : ["elbow"]) try { last = await example(n); } catch (e) { check(false, `示例 ${n}：${e.message}`); await shot(`${n.replace(":", "-")}-没有成功`).catch(() => {}); }
 desk("算完");
 if (last) try {
   const pcm = fs.readFileSync(WAV).subarray(44).toString("base64");

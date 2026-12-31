@@ -35,8 +35,13 @@ class Row:
             raise SimError(why(None))
         self.info, self.k, self.count, self.names, self.rpm = info, info["scale"], d["count"], d["names"], d.get("rpm")
         self.b = B.Blades(d["hub"], d["shroud"], [q["points"] for q in d["sections"]], d["count"], d["tip"], d["root"], d["label"])
+        self.b.cuts = d.get("cuts") or {}                             # 轮毂、机匣上从哪里往外是不转的，单独一个边界
         self.ch, self.tip, self.root, self.pitch = self.b.ch, d["tip"], d["root"], 2 * math.pi / d["count"]
         self.skin = self.b._skin()
+
+    def of(self, k) -> list:
+        """轮毂（机匣）是哪几个边界：轮子上的，和外面不转的。"""
+        return [self.names[x] for x in (k, f"{k}_in", f"{k}_out") if x in self.names]
 
     @property
     def edges(self):
@@ -452,8 +457,16 @@ def build(parts, row: Row, soft: str) -> dict:
     lo = lo[np.lexsort((own[hi], own[lo]))]
     out = np.setdiff1d(order, np.r_[a, b], assume_unique=True)
     label, cap = _name(X, F, size, own, mate, out, row, soft)
-    names = [row.names[k] for k in ("inlet", "outlet", "hub", "shroud", "blade", "per1", "per2")]
-    rim = np.concatenate([(q := out[label == i])[np.argsort(own[q], kind="stable")] for i in range(7)])
+    hub, names = out[label == 2], [row.names[k] for k in ("inlet", "outlet", "hub", "shroud", "blade", "per1", "per2")]
+    for i, k in ((2, "hub"), (3, "shroud")):                          # 轮子以外不转的那一段另算一个边界
+        q = np.flatnonzero(label == i)
+        c = np.where(F[out[q]] >= 0, 1.0, 0.0)[..., None]
+        c = (X[F[out[q]]] * c).sum(1) / c.sum(1)
+        part = row.b.part(k, row.ch.find(np.c_[c[:, 2], np.hypot(c[:, 0], c[:, 1])])[0]) if len(row.of(k)) > 1 else np.array([])
+        for x in sorted({*part} - {k}):
+            label[q[part == x]] = len(names)
+            names.append(row.names[x])
+    rim = np.concatenate([(q := out[label == i])[np.argsort(own[q], kind="stable")] for i in range(len(names))])
     order = np.r_[lo, rim]
     n = size[order]
     lab = F[order]
@@ -465,7 +478,6 @@ def build(parts, row: Row, soft: str) -> dict:
         patches[name] = {"type": "wall", "start": at, "n": c}
         at += c
     M = {"points": X, "off": np.r_[0, np.cumsum(n)], "lab": lab[lab >= 0], "owner": own[order], "neighbour": own[mate[lo]], "patches": patches, "volume": vol}
-    hub = out[label == 2]
     M["stack"] = _stack(F, opp, mate, hub)
     M["tip"] = _stack(F, opp, mate, out[cap]) if cap.any() else []
     return M
@@ -624,7 +636,7 @@ def _stack(F, opp, mate, start) -> list:
 def geometry(p, case, row: Row, body):
     """叶片、轮毂、机匣，加上给软件的一圈圈叶型和相邻的两个叶片。"""
     P, T, F, E = trace.skin(case, row.info, body)
-    ids = lambda *n: [f["id"] for f in row.info["faces"] if f["name"] in {row.names[x] for x in n}]
+    ids = lambda n: [f["id"] for f in row.info["faces"] if f["name"] in row.of(n)]
     k = np.isin(F, ids("blade"))
     q, t = trace.few(P, T[k])
     p.add("叶片", "solid", q, tri=t)
@@ -723,14 +735,18 @@ def skeleton(Q):
     return np.array(out, int).reshape(-1, 2), sum(1 for v in odd if v not in rim)
 
 
+def _all(M, row, k):
+    """一组边界的全部面。"""
+    return np.concatenate([np.arange(q["start"], q["start"] + q["n"]) for q in (M["patches"][n] for n in row.of(k) if n in M["patches"])])
+
+
 def flows(p, case, M, row, body):
     """流面怎样从轮毂排到机匣：画周期面上的网格。"""
     ghosts(p, case, row, body)
     q = M["patches"][row.names["per1"]]
     p.faces(M, np.arange(q["start"], q["start"] + q["n"]), "流面在周期面上的位置", "wall")
     for k in ("hub", "shroud"):
-        q = M["patches"][row.names[k]]
-        p.faces(M, np.arange(q["start"], q["start"] + q["n"]), {"hub": "轮毂", "shroud": "机匣"}[k], "ghost")
+        p.faces(M, _all(M, row, k), {"hub": "轮毂", "shroud": "机匣"}[k], "ghost")
 
 
 def middle(p, case, M, row, body):
@@ -752,8 +768,7 @@ def between(p, case, M, row, body):
 def whole(p, M, row):
     """整个通道：先看轮毂和叶片上的网格，看整体时再加上其余的面。"""
     for k, name, look in (("hub", "轮毂", "wall"), ("blade", "叶片", "wall"), ("per1", "周期面", "rest"), ("shroud", "机匣", "rest"), ("inlet", "进口", "rest"), ("outlet", "出口", "rest")):
-        q = M["patches"][row.names[k]]
-        p.faces(M, np.arange(q["start"], q["start"] + q["n"]), name, look)
+        p.faces(M, _all(M, row, k), name, look)
 
 
 # ---------------------------------------------------------------- 核对
@@ -771,11 +786,21 @@ def check(M, row: Row, info, soft, say, name) -> dict:
     for f in info["faces"]:
         if name in f["bodies"]:
             want[f["name"]] = want.get(f["name"], 0) + f["area"]
+    together(row.names, have, want)
     skip = {row.names["per1"], row.names["per2"]}
     wrong = {n: have.get(n, 0) / a - 1 for n, a in want.items() if n not in skip and abs(have.get(n, 0) / a - 1) > 0.25}
     if wrong:
         raise SimError(f"{soft} 划出来的 {name}，" + "、".join(f"边界 {n} 的面积比几何{'大' if x > 0 else '小'} {abs(x) * 100:.0f}%" for n, x in wrong.items()))
     return {"单元": trace.cells(M), "边界": len([1 for q in M["patches"].values() if q["n"]]), "从轮毂到机匣": f"{len(M['stack']) - 1} 层", "体积和几何相差": f"{abs(off) * 100:.2g}%"}
+
+
+def together(names, *areas):
+    """核对面积时，轮毂（机匣）轮子上的和外面不转的合在一起比：分界线落在网格线之间，单独比会差半格。"""
+    for a in areas:
+        for k in ("hub", "shroud"):
+            for x in (names.get(f"{k}_in"), names.get(f"{k}_out")):
+                if x in a:
+                    a[names[k]] = a.get(names[k], 0) + a.pop(x)
 
 
 def folder(case, name, tool) -> Path:

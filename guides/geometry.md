@@ -21,6 +21,7 @@ Python 脚本，用 CadQuery（变量 cq）建模，不需要 import。已经准
 - 叶轮机械（风扇、压气机、涡轮、泵、水轮机的一排叶片）用 `blade_row`，返回一个叶片通道的流体域，转轴必须是 Z 轴，流动从进口到出口：
   - `blade_row(hub, shroud, sections, blades=叶片数, tip=叶尖间隙)`：hub、shroud 是轮毂线、机匣线的 (z, r) 点，叶片前后都要留出 0.5～1 倍弦长，不够长就加 `extend=(0.5, 0.8)`（前、后各几倍弦长），会自动延长；sections 是从轮毂到机匣的叶型，至少两个截面，最外、最里的截面稍微伸出流道更好。tip、root 写一个数或 (前缘, 尾缘)
   - 面会自动叫 inlet、outlet、hub、shroud、blade、per1、per2，不用再写 name；per1、per2 是两侧的周期面，边界会自动设好。改名用 names={"shroud": "casing"}
+  - 离心、向心叶轮：半径大的那一头，叶片外面的一段流道接的是固定的扩压段或蜗壳，那里的轮毂、机匣会单独叫 hub_out、shroud_out（向心的是 hub_in、shroud_in）。它们不转，不要写进 rotating 的 walls，否则扬程、扭矩会偏大两三成。轴流的不分；要自己定从哪里分开写 `wheel=(前, 后)`：叶片前、后各有几倍子午弦长跟着转，None 是那一头不分，如 wheel=(0.1, 0.1)
   - 轴流叶片的截面用 `blade_section(r, chord=弦长, stagger=安装角, camber=折转角, thickness=0.1)`：角度从轴向量起，正的朝 +θ；前缘角 = 安装角 + 折转角/2，尾缘角 = 安装角 - 折转角/2。转子的叶片斜向和转动相反的方向：绕 +Z 正转（rpm 为正）的风扇、压气机、泵，stagger 和 camber 写负的
   - 离心、混流叶轮用 `blade_angles(hub, shroud, le=((z,r) 轮毂处, (z,r) 机匣处), te=(…, …), beta={0: [前缘角, …, 尾缘角], 1: […]}, thickness=厚度)` 生成 sections，角度是和子午方向的夹角（手册上从圆周方向量的叶片角 β 要写成 90-β）。前缘放在流道转弯的地方，不要放在进口的直管里；从前缘到尾缘绕轴转过的角度一般是 90°～160°，结果里会写出来
   - 导入的叶片文件：`blade_row(load("rotor.geomTurbo"))`，有几排叶片时 `load("stage.geomTurbo", row=2)`；BladeGen 的 .inf 要连同它的三个 .curve 一起导入。流道太长时也用 extend 截短

@@ -165,7 +165,7 @@ jobs:
           Get-Item "$env:USERPROFILE\Desktop\*.lnk", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Agentic*.lnk" | Select-Object FullName | Format-Table -HideTableHeaders
           (Get-Item "$d\AgenticSimulationPlatform.exe").VersionInfo | Format-List ProductName, FileVersion
       - name: 打开窗口，跑示例
-        run: node tests/installed.mjs "$env:APPDIR\AgenticSimulationPlatform.exe" shots elbow bracket heatsink flap
+        run: node tests/installed.mjs "$env:APPDIR\AgenticSimulationPlatform.exe" shots elbow bracket heatsink flap fan
       - name: 系统记录的程序崩溃
         if: always()
         run: |

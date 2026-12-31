@@ -20,6 +20,7 @@ import numpy as np                                                    # noqa: E4
 from sim import config                                                # noqa: E402
 from sim.config import SimError, read_json                            # noqa: E402
 from sim.foam import runtime                                          # noqa: E402
+from sim.foam.case import write                                       # noqa: E402
 from sim.foam.files import read_mesh                                  # noqa: E402
 from sim.mesh import choose, find, passage, trace, trial              # noqa: E402
 from sim.mesh.fluent import _area                                     # noqa: E402
@@ -81,7 +82,7 @@ def files():
 
 
 def shapes():
-    """离心叶轮：说明里的例子、机匣线在进口弯得急的、出口流道要延长的，七组面都要认得出来。绕得太多的要说明原因。"""
+    """离心叶轮：说明里的例子、机匣线在进口弯得急的、出口流道要延长的，每组面都要认得出来，叶轮外面不转的轮毂、机匣要单独分开。绕得太多的要说明原因。"""
     guide = (HERE.parent / "guides" / "geometry.md").read_text(encoding="utf-8")
     text = next(x for x in re.findall(r"```python\n(.*?)```", guide, re.S) if "blade_angles(" in x)
     lines = """hub = [(-60, 15), (0, 15), (8, 16), (16, 19), (24, 26), (31, 37), (36, 51), (39, 66), (41, 80), (41, 88), (41, 160)]
@@ -97,7 +98,8 @@ shroud = [(-60, 40), (0, 40), (10, 56), (15, 86), (18, 100)]
     for name, code in (("说明里的例子", text if "unit(" in text else 'unit("mm")\n' + text), ("进口弯得急的机匣", 'unit("mm")\n' + lines + row % (*flat, "")), ("收口的流道，延长出口", 'unit("mm")\n' + short + (row % ("[-36, -46, -60]", "[-54, -54, -62]", ", extend=(0.5, 0.8)")).replace("(24, 26)", "(0, 14)").replace("(41, 100)", "(30, 95)").replace("(29, 100)", "(17, 95)"))):
         g = Case(TOP / "叶轮").geometry(code)
         got = {x["name"] for x in g["faces"]} if isinstance(g["faces"][0], dict) else set(g["faces"])
-        check(got == {"inlet", "outlet", "hub", "shroud", "blade", "per1", "per2"}, f"离心叶轮（{name}）：七组面都认出来了" + ("" if len(got) == 7 else f"，只有 {sorted(got)}"))
+        want = {"inlet", "outlet", "hub", "shroud", "blade", "per1", "per2", "hub_out", "shroud_out"}
+        check(got == want, f"离心叶轮（{name}）：九组面都认出来了" + ("" if got == want else f"，得到的是 {sorted(got)}"))
     try:
         Case(TOP / "叶轮").geometry('unit("mm")\n' + lines + row % ("[-75, -75, -75]", "[-78, -78, -78]", ""))
         check(False, "绕得太多的叶片没有拒绝")
@@ -126,8 +128,11 @@ fluid("water", blade_row(hub, shroud, sections, blades=7, tip=0.6))
         C, S = _area(M["points"], o - o[0], M["lab"][o[0]:o[-1]])
         turn[n] = float((np.cross([0, 0, 1], C) * S).sum())
     a = abs(turn["per1"])
-    both = {"两侧周期面": (turn["per1"] + turn["per2"]) / a, "机匣": turn["shroud"] / a}
+    both = {"两侧周期面": (turn["per1"] + turn["per2"]) / a, "机匣": turn["shroud"] / a, "叶轮外面固定的轮毂和机匣": (abs(turn["hub_out"]) + abs(turn["shroud_out"])) / a}
     check(max(map(abs, both.values())) < 3e-4, "开式叶轮：跟着转时多出来的流量，" + "，".join(f"{k} {v:+.4%}" for k, v in both.items()))
+    write(c.dir, c.info, c.spec())
+    still = re.search(r"nonRotatingPatches\s*\(([^)]*)\)", (c.dir / "计算" / "constant" / "MRFProperties").read_text(encoding="utf-8"))[1].split()
+    check({"shroud", "hub_out", "shroud_out"} <= set(still) and not {"hub", "blade"} & set(still), f"开式叶轮：不转的边界是 {'、'.join(still)}")
 
 
 def programs():

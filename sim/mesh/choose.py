@@ -185,12 +185,12 @@ def apply(case, choice: dict) -> dict:
     return {**raw, "mesh": m}
 
 
-def text(choice: dict) -> str:
-    """一句话说明选了什么。"""
+def text(choice: dict, solid=False) -> str:
+    """一句话说明选了什么。solid：只有固体部件，网格给 CalculiX 用，四面体不再换成多面体。"""
     t, k, how = choice.get("tool"), KIND[choice["kind"]][0], choice.get("method")
     if t == "icem":
         return f"ICEM CFD，{k}（{ICEM[choice['kind']]}）"
     if t in ROWS:
         return f"{ROWS[t][0]}，{k}（叶片通道六面体）"
-    name = {"quad": "四边形为主，Gmsh", "tri": "三角形，Gmsh"}.get(how) or (f"{plan.MESHERS[how][0]}，{plan.MESHERS[how][1]}" if how in plan.MESHERS else "")
+    name = {"quad": "四边形为主，Gmsh", "tri": "三角形，Gmsh", "gmsh": "四面体" if solid else ""}.get(how) or (f"{plan.MESHERS[how][0]}，{plan.MESHERS[how][1]}" if how in plan.MESHERS else "")
     return f"开源工具，{k}" + (f"（{name}）" if name else "")

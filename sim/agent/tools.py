@@ -1377,6 +1377,8 @@ def openfoam(ctx: Ctx, start=None, name=None, files=None, edits=None, set=None, 
 
 
 def report(ctx: Ctx, title, conclusion, sections=None):
+    if not (ctx.case.dir / "计算" / "run.json").exists() and (done := [v for v in (ctx.root, *ctx.root.variants()) if v.status()["solve"] == "ok"]):
+        ctx.activate(done[-1].name)                                   # 只算了对比的几个方案、当前方案没有算过：写在算好的方案上
     if ctx.case.status()["solve"] == "ok":
         need(ctx, "result", summary=conclusion)
     c = ctx.case

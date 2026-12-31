@@ -114,7 +114,7 @@ class Project:
             s = c.spec()
             if info and not c.free:
                 from sim.mesh import choose
-                out["way"] = choose.text(choose.current(out["raw"], info, s))
+                out["way"] = choose.text(choose.current(out["raw"], info, s), not any(b["kind"] == "fluid" for b in info["bodies"]))
             out["spec"] = {"physics": s["physics"], "transient": bool(s["time"].get("end")), "time": s["time"], "boundaries": {n: {**b, "label": KIND.get(b["type"], b["type"])} for n, b in s["boundaries"].items()}, "bodies": s["bodies"], "materials": {n: {k: v for k, v in (m or {}).items() if isinstance(v, (int, float, str))} for n, m in s["_mat"].items()}, "turbulence": (s.get("turbulence") or {}).get("model"), **self.effective(s), "mesh": s["mesh"], "run": s["run"], "notes": s.get("_note") or [], "structure": s.get("structure")}
         if c.free:
             out["free"] = {**panel.overview(c.dir, out["raw"] or {}), "base": self.rel(c.dir / free.SRC), "stamp": max((f.stat().st_mtime_ns for f in free.files(c.dir).values()), default=0)}

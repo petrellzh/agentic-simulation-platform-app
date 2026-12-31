@@ -12,7 +12,7 @@ from sim import config
 from sim.agent import tools
 from sim.agent.loop import Agent, mode
 from sim.config import MAC, WIN, SimError, read_json, to_yaml, write_json
-from sim.foam import free, panel, runtime
+from sim.foam import free, options, panel, runtime
 from sim.foam.case import corrected, methods
 from sim.mesh import trace
 from sim.pipeline import Case
@@ -145,6 +145,7 @@ class Project:
         if s["physics"] not in ("flow", "heat", "fsi") or not s.get("turbulence"):
             return {}
         q = methods(s, corr=corrected(c.dir, c.info)) if c else methods(s)
+        q["normal"] = next((k for k, v in options.NORMAL.items() if v[1] == q["normal"]), q["normal"])      # 界面按名字显示，不显示 OpenFOAM 的写法
         return {"turbulence_model": "DNS" if s["turbulence"].get("dns") else s["turbulence"].get("model"), "methods": q, "reference": {k: s["reference"][k] for k in ("temperature", "pressure")}}
 
     def curves(self):

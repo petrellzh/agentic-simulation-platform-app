@@ -234,7 +234,8 @@ def _win_cores() -> int:
 
 
 def cores() -> int:
-    """求解用几个核：用户指定的，或者按物理核数估计（给界面和系统留一个）。"""
+    """求解用几个核：用户指定的，或者按物理核数估计。给界面和系统留一个：并行的几个进程每一步都要互相等，
+    有一个被别的程序挤下去，全都跟着停，小算例会慢十几倍。核不多、但还有超线程或小核的，那些就够界面用了。"""
     if k := os.environ.get("SIM_CORES") or settings().get("cores"):
         return max(1, min(int(k), os.cpu_count() or 1))
     n = os.cpu_count() or 2
@@ -248,7 +249,7 @@ def cores() -> int:
             n = len({tuple(re.findall(r"^(?:physical id|core id)\s*: (\d+)", b, re.M)) for b in Path("/proc/cpuinfo").read_text().split("\n\n") if "core id" in b}) or n
     except (OSError, ValueError, AttributeError):
         pass
-    return max(1, min(n, os.cpu_count() or n) - (1 if n > 4 else 0))
+    return max(1, min(n, os.cpu_count() or n) - (1 if n > 4 or 2 < n and n >= (os.cpu_count() or n) else 0))
 
 
 def tempdir() -> Path:

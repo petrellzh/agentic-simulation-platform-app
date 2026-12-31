@@ -87,6 +87,7 @@ async function example(name) {
   await shot(`${n}-选网格工具`); await wide(`${n}-选网格工具-大窗口`); const t0 = Date.now(); await click("确认，划网格并计算"); await sleep(1.5); await shot(`${n}-计算`);
   let over = false; const see = tool ? cast(n, tool, () => over) : null; q = await idle(p.id, 2400); over = true; await see; const s = Math.round((Date.now() - t0) / 1000);
   if (!check(q.case.run && q.case.status.solve === "ok", `${title}：算完，用了 ${s} 秒`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 1500));
+  check(await until(() => js(`return document.querySelector(".tabs button.on")?.innerText.trim()==="计算"`), 60), `${title}：划网格的每一步放完，自动转到计算页`);
   if (tool) check(q.case.way.includes(SOFT[tool].replace("NUMECA ", "")) && Object.values(q.case.mesh.bodies).some((b) => b.mesher === tool), `${title}：网格是用选的 ${SOFT[tool]} 划的（${q.case.way}）`);
   await steps(n, p.id, q.case, tool, !played); played = true;
   rows.push({ name: n, title, way: q.case.way, seconds: s, run: q.case.run, summary: await api("GET", `/api/projects/${p.id}/summary`) }); fs.writeFileSync(path.join(out, "结果.json"), JSON.stringify(rows, null, 1));

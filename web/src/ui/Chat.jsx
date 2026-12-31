@@ -130,7 +130,7 @@ function Live({ agent, running }) {
 }
 export function Progress({ d }) {
   const left = d.progress > 0.02 && d.elapsed ? d.elapsed * (1 / d.progress - 1) : null;
-  return <div className="prog"><div className="bar"><i style={{ width: `${Math.min(100 * (d.progress || 0), 100)}%` }} /></div><div className="prog-line num"><span>{Math.round(100 * (d.progress || 0))}%</span><span>已用 {dur(d.elapsed) || "0 秒"}</span>{left != null && d.progress < 0.995 && <span>最多还要约 {dur(left)}</span>}<span className="grow" /><button className="link" onClick={() => set({ tab: "solve" })}>看收敛曲线</button></div></div>;
+  return <div className="prog"><div className="bar"><i style={{ width: `${Math.min(100 * (d.progress || 0), 100)}%` }} /></div><div className="prog-line num"><span>{Math.round(100 * (d.progress || 0))}%</span>{d.step > 0 && <span>已用 {dur(d.elapsed) || "0 秒"}</span>}{left != null && d.progress < 0.995 && <span>最多还要约 {dur(left)}</span>}<span className="grow" /><button className="link" onClick={() => set({ tab: "solve" })}>看收敛曲线</button></div></div>;
 }
 
 const HINT = { geometry: "哪里不对写在这里，比如：高度改成 30 mm", setup: "哪里不对写在这里，比如：入口速度改成 2 m/s", mesh: "哪里不满意写在这里，比如：圆柱附近再细一点", result: "还想看什么、改什么，写在这里", mesher: "想先改几何或设置，写在这里", solve: "想改什么可以写在这里，比如：先用粗网格" };

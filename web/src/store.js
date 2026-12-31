@@ -4,6 +4,7 @@ import { desktop, get as GET, post, patch, of, upload } from "./api.js";
 export const useS = create(() => ({
   app: null, online: true, projects: [], settings: null,
   pid: null, p: null, msgs: [], agent: { busy: false, live: {}, queue: [] }, running: false, progress: null,
+  back: null, leave: false,                                            // back: 划网格时从计算那一页跳过来的；leave: 已经开始算了，网格页放完剩下的几步就回去
   trace: null,                                                         // 正在划网格时每一步的记录：{pid, case, steps, log, on}
   tab: "geometry", sel: new Set(), face: null, drafts: {}, files: {}, dialog: null, toast: null, light: null, live: 0, seen: 0,
   ui: { side: true, chat: 420, theme: "auto", flow: true },
@@ -79,16 +80,16 @@ function event(ev) {
     const q = data.step, fresh = q.id === 1 && data.n === 1, t = s.trace?.pid === project && s.trace.case === data.case && !fresh ? s.trace : { pid: project, case: data.case, log: [], steps: fresh ? [] : (s.p?.case.name === data.case && s.p.case.steps) || [] }, steps = t.steps.slice();
     steps[q.id - 1] = q;
     if (fresh && s.settings?.mesher_window) desktop?.window?.("", true).catch(() => {});      // 记下现在已经开着的窗口，等会儿好认出新打开的那一个
-    set({ trace: { ...t, steps, on: true }, ...(fresh && s.ui.follow !== false && s.tab !== "mesh" ? { tab: "mesh", back: s.tab === "solve" ? "solve" : null } : fresh ? { back: null } : {}) });
+    set({ trace: { ...t, steps, on: true }, ...(!fresh ? {} : { leave: false, ...(s.tab === "mesh" ? { back: s.leave ? s.back : null } : s.ui.follow !== false ? { tab: "mesh", back: s.tab === "solve" ? "solve" : null } : { back: null }) }) });
   }
-  else if (kind === "solve") set({ progress: data, agent: { ...s.agent, live: { ...s.agent.live, solve: data } }, ...meshed(s), ...(s.back === "solve" && s.tab === "mesh" ? { tab: "solve", back: null } : {}) });      // 网格划好开始算了：回到计算那一页
+  else if (kind === "solve") set({ progress: data, agent: { ...s.agent, live: { ...s.agent.live, solve: data } }, ...meshed(s), ...(s.back === "solve" && s.tab === "mesh" ? { leave: true } : {}) });      // 网格划好开始算了：网格页把剩下的几步放完，就回到计算那一页
   else if (kind === "busy") {
     const { running, what, ...agent } = data, q = agent.pending, now = q && q.id !== s.agent.pending?.id; set({ agent, running: running ?? s.running, say: null });
     if (now && q.kind === "mesher") set({ dialog: { kind: "mesher" } }); else if (now && s.ui.follow !== false && STEPTAB[q.kind]) set({ tab: STEPTAB[q.kind] });      // 请用户确认哪一步，右边就切到哪一页
     if (!q && s.dialog?.kind === "mesher" && !s.dialog.what) set({ dialog: null });
     if (!q && s.agent.pending && s.ui.follow !== false && ["solve", "study"].includes((agent.live || s.agent.live)?.tool?.name)) set({ progress: null, tab: "solve" });      // 确认完马上开始算，右边回到计算那一页
     if (running && what === "solve") set({ progress: null, tab: "solve" });
-    if (!agent.busy && !running) { set({ progress: null, back: null, ...meshed(s) }); reload(); }
+    if (!agent.busy && !running) { set({ progress: null, back: s.leave ? s.back : null, ...meshed(s) }); reload(); }
   }
   else if (kind === "case" || kind === "project") reload();
 }

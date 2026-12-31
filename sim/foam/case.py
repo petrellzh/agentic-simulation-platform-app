@@ -866,6 +866,8 @@ def _zones(fc, R, spec, info):
         T = [spec["reference"]["temperature"]] + [S.peak(x["temperature"]) for x in spec["boundaries"].values() if x.get("temperature") is not None]
         opt["limitT"] = {"type": "limitTemperature", "active": True, "selectionMode": "all", "min": 0.25 * min(T), "max": 3 * max(T)}
         opt["limitU"] = {"type": "limitVelocity", "active": True, "selectionMode": "all", "max": 2.2 * 20.05 * math.sqrt(max(T))}
+    if R.kind == "fluid" and spec["turbulence"]["model"] != "laminar":      # 头几步里偶尔有一两个扭曲单元的 ω 掉到零，湍流黏度跟着变成 1e15，整个流场就失控了。上限和 Fluent 默认的一样，是分子黏度的 1e5 倍，尺度很大时放宽；收敛后不起作用
+        opt["limitNut"] = {"type": "limitTurbulenceViscosity", "active": True, "selectionMode": "all", "c": max(1e5, 0.1 * float(((spec.get("_re") or {}).get(R.name) or {}).get("Re") or 0))}
     if spec["physics"] == "heat":                                     # 只防发散：扭曲单元会让个别温度越过物理上的极限。限幅等于凭空加热或吸热，所以留出余量，正常情况下不起作用
         lo, hi = S.temperature_range(spec)
         if lo is not None or hi is not None:

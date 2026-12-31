@@ -259,9 +259,11 @@ class Case:
             s = self.spec()
         key, kept = self.solve_key(s), {"case": self.raw(), "info": self.info}
         self._clear_results()
+        begin = lambda: emit and emit({"time": 0.0, "step": 0, "progress": 0, "residuals": {}, "monitors": {}, "elapsed": 0, "final": False})      # 网格已经好了，开始算。求解器给出第一步之前可能要准备很久，先告诉界面
         try:
             if s["physics"] == "openfoam":
                 with slot(say, job):
+                    begin()
                     r = free.solve(self.dir, s, emit, say, job)
                 self._mark(solve=key, solve_error=None, sure=self._afresh("result"))
                 return r
@@ -272,6 +274,7 @@ class Case:
             else:
                 from .foam import solve as X
             with slot(say, job):
+                begin()
                 r = X.solve(self.dir, self.info, s, emit, say, job)
         except SimError as e:
             self._mark(solve=key, solve_error=str(e))

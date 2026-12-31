@@ -33,7 +33,7 @@ class Watch:
         self.last, self.t0, self.co, self.dt = 0.0, time.time(), None, None
         self.bad, self.first = 0, []
         e = next(iter((spec.get("_re") or {}).values()), None) or {}
-        self.rate = float(e.get("U") or 0) / max(float(e.get("L") or 0), 1e-12) if e.get("L") else 0.0      # 速度除以尺寸，用来衡量连续性误差大不大
+        self.rate = max(float(e.get("U") or 0), float(e.get("Ub") or 0)) / max(float(e.get("L") or 0), 1e-12) if e.get("L") else 0.0      # 速度除以尺寸，用来衡量连续性误差大不大
         self.fluids = {b for b, m in spec["_mat"].items() if m.get("phase") in ("gas", "liquid")}
         self.k = plan.get("whole", 1.0)
         self.rho = plan["rho"] if plan["mode"] == "inc" else 1.0      # 不可压求解器里的 p 是压力除以密度，换回帕
@@ -64,7 +64,9 @@ class Watch:
         elif s.startswith("time step continuity errors"):             # 正常时越来越小；一路涨到离谱就是发散了
             m = re.search(r"sum local = ([^\s,]+)", s)
             v = float(m[1]) if m and re.fullmatch(r"-?[\d.]+(e[+-]?\d+)?|-?nan|-?inf", m[1]) else 0.0
-            if len(self.first) < 10:
+            if self.rate and not v < 1e8 * self.rate * (self.dt or 1.0):      # 开头几步就失控：不能把离谱的数当成正常大小记下来。大到这个地步，连着两步就能断定
+                self.bad += 2
+            elif len(self.first) < 10:
                 self.first.append(v if math.isfinite(v) else 0.0)
             elif not v < 1e5 * max(max(self.first), 1e-3 * self.rate * (self.dt or 1.0), 1e-12):
                 self.bad += 1

@@ -417,6 +417,8 @@ def explain(app, tail, code):
     m = re.search(r"-->\s*FOAM (?:FATAL|parsing)[^\n]*\n(.*?)(?:\n\s*From |\nFOAM (?:exiting|aborting|parallel)|\Z)", tail, re.S)
     if m:
         body = " ".join(re.sub(r"^\[\d+\]", "", x).strip() for x in m[0].splitlines() if x.strip())
+        if re.search(r"'[-+]?(nan|inf)'", body):                      # 已经算出非数了，它才在读写的时候报“不是数字”
+            return f"{app} 发散了（算出了非数）。常见原因：网格太差、时间步太大、边界条件不合理"
         return f"{app} 出错：{body[:900]}"
     if "Floating point exception" in tail or "sigFpe" in tail or code in (-8, 136) or config.WIN and code & 0xFFFFFFFF in (0xC000008E, 0xC0000090, 0xC0000091):
         return f"{app} 发散了（出现非法的浮点数）。常见原因：网格太差、时间步太大、边界条件不合理"

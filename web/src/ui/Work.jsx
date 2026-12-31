@@ -31,7 +31,7 @@ export default function Work() {
 // 几何、网格、结果共用一个三维画布，切换页签不用重新创建
 function Space({ tab, c, pid, busy }) {
   const el = useRef(), [v, setV] = useState(null), on = useRef({}), way = useSteps(c, pid), path = tab === "mesh" && (way.live || way.steps.length > 0 || !!c.mesh), drawn = way.steps.some((s) => s.file), ready = tab === "geometry" ? c.geometry : tab === "mesh" ? (way.live ? drawn : c.mesh || drawn) : c.run;
-  useEffect(() => { let x; try { x = new Viewer(el.current, { pick: (...a) => on.current.pick?.(...a), hover: (...a) => on.current.hover?.(...a) }); } catch (e) { toast("这台电脑的三维显示不可用：" + e.message); return; } setV(x); window.__viewer = x; return () => x.dispose(); }, []);
+  useEffect(() => { let x; try { x = new Viewer(el.current, { pick: (...a) => on.current.pick?.(...a), hover: (...a) => on.current.hover?.(...a) }); } catch (e) { document.documentElement.toggleAttribute("data-slow", true); toast("这台电脑的三维显示不可用：" + e.message); return; } setV(x); window.__viewer = x; return () => x.dispose(); }, []);
   const props = { v, c, pid, busy, on };
   return <div className={"space" + (path ? " with-steps" : "")}><div className="duo"><div><div className="stage"><div className="canvas" ref={el} style={{ visibility: ready ? "" : "hidden" }} />{v && ready && <Views v={v} c={c} tab={tab} />}
     {!ready && path && way.live && <div className="center"><div className="wait"><Spin /><span>正在读取几何，马上开始划网格</span></div></div>}
@@ -132,14 +132,14 @@ const Body = ({ n, b, q, u, many }) => <>{many && <div className="sub"><dt>{n}</
 
 // ---------------------------------------------------------------- 计算
 function Solve({ c, busy, pid }) {
-  const [h, setH] = useState(null), pr = useS((s) => s.progress), run = c.run, st = c.status.solve, [log, setLog] = useState(null), [logName, setLogName] = useState("");
+  const [h, setH] = useState(null), pr = useS((s) => s.progress), say = useS((s) => s.agent.live?.say || s.say), run = c.run, st = c.status.solve, [log, setLog] = useState(null), [logName, setLogName] = useState("");
   const live = busy && pr, tr = c.spec?.transient;
   useEffect(() => { let off = false; const f = () => get(`${of(pid)}/history`).then((x) => !off && setH(x)).catch(() => {}); f(); if (!busy) return () => { off = true; }; const t = setInterval(f, 2000); return () => { off = true; clearInterval(t); }; }, [pid, busy, run?.stamp, c.name]);
   const charts = h?.charts || [];
   useEffect(() => { if (log === null) return; const f = () => get(`${of(pid)}/log?name=${encodeURIComponent(logName)}`).then(setLog).catch(() => {}); f(); if (!busy) return; const h = setInterval(f, 2500); return () => clearInterval(h); }, [log === null, logName, busy, pid]);
   return <div className="page solve"><div className="solve-head">
     <div><h2>{live ? (pr.stage || "正在计算") : st === "ok" ? "计算完成" : st === "stale" ? "设置或几何改过，结果需要更新" : st === "failed" ? "计算没有完成" : "还没有计算"}</h2>
-      <p className="mute sm num">{live ? `${tr ? `时刻 ${fmt(pr.time, 4)} s` : `第 ${pr.step} 步`}` : run ? [run.app, `${run.cells?.toLocaleString()} 个单元`, `${run.cores} 核`, `用时 ${dur(run.elapsed)}`, run.reason].filter(Boolean).join("，") : c.status.mesh === "ok" ? "网格已经准备好" : "开始计算时会先自动划网格"}</p></div>
+      <p className="mute sm num">{live ? pr.step ? (tr ? `时刻 ${fmt(pr.time, 4)} s` : `第 ${pr.step} 步`) : say || "正在准备" : run ? [run.app, `${run.cells?.toLocaleString()} 个单元`, `${run.cores} 核`, `用时 ${dur(run.elapsed)}`, run.reason].filter(Boolean).join("，") : c.status.mesh === "ok" ? "网格已经准备好" : "开始计算时会先自动划网格"}</p></div>
     <span className="grow" />
     {busy ? <Btn icon={Square} onClick={stop}>停止</Btn> : <Btn main icon={Play} disabled={c.status.setup !== "ok"} onClick={() => remesh(c, "solve")}>{run ? "重新计算" : "开始计算"}</Btn>}</div>
     {live && <Progress d={pr} />}

@@ -80,6 +80,7 @@ export class Viewer {
     this.r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.r.autoClear = false;
     el.appendChild(this.r.domElement);
+    document.documentElement.toggleAttribute("data-slow", weak(this.r.getContext()));      // 转圈、进度条少画几帧，不和正在算的求解器抢处理器
     this.labels = document.createElement("div"); this.labels.className = "v-labels"; el.appendChild(this.labels);
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.scene.add(this.root);
     this.persp = new THREE.PerspectiveCamera(26, 1, 0.1, 1000); this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
@@ -615,10 +616,9 @@ export class Viewer {
   dispose() { cancelAnimationFrame(this.raf); clearTimeout(this.nap); this.ro.disconnect(); this.clear(); this.ctl.dispose(); this.r.dispose(); this.r.forceContextLoss?.(); this.el.textContent = ""; }
 }
 
-function soft(gl) {                                                    // 是不是没有显卡、用处理器画图
-  const e = gl.getExtension("WEBGL_debug_renderer_info");
-  return /swiftshader|llvmpipe|softpipe|basic render|software/i.test(gl.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
-}
+const card = (gl) => { const e = gl.getExtension("WEBGL_debug_renderer_info"); return gl.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : gl.RENDERER); };
+const soft = (gl) => /swiftshader|llvmpipe|softpipe|basic render|software/i.test(card(gl));      // 是不是没有显卡、用处理器画图
+const weak = (gl) => soft(gl) || /virtual|vmware|svga|parallels|virgl|remote/i.test(card(gl));      // 虚拟机、远程桌面里模拟出来的显卡，画一帧也很费处理器
 
 function mix(a, b, k) {                                                 // 两种颜色按比例混合
   if (!b) return a;

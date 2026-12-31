@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, CircleAlert, ExternalLink, Grid3x3, Pause, Play, Radio } from "lucide-react";
-import { useS, toast } from "../store.js";
+import { S, set, useS, toast } from "../store.js";
 import { bin, desktop, of, post } from "../api.js";
 import { Btn, dur, Fold, Seg, Spin } from "./bits.jsx";
 import Cast, { Shot, soft } from "./Cast.jsx";
@@ -31,13 +31,17 @@ async function frame(u) {
 /* 选哪一步：want 是用户点的那一步，0 是成品网格，null 是没有点（正在划就跟着走，划完看成品）。
    walk 是跟着走时正在放的那一步：划得比看得快时，每一步也至少停一会儿，挨个放完再停在成品上 */
 const HOLD = 1000;
+// 已经开始计算了，这里也放完了：回到计算那一页。用户自己点过哪一步、转过画面，就留在这里
+const out = () => { if (!S().leave) return false; set({ tab: "solve", back: null, leave: false }); return true; }, stay = () => S().back && set({ back: null, leave: false });
 export default function Steps({ v, c, pid, on, steps, live, log, name, children }) {
   const dark = useS((s) => s.dark), [want, setWant] = useState(null), [walk, setWalk] = useState(null), [play, setPlay] = useState(false), [whole, setWhole] = useState(false), [legend, setLegend] = useState([]), [scale, setScale] = useState(null), [load, setLoad] = useState(false), [shown, setShown] = useState(null);
   const seen = useMemo(() => steps.filter((s) => s.file), [steps]), done = c.mesh && !live, bad = !live && (c.status.mesh === "failed" || !c.mesh), last = seen.at(-1);
   const id = want === 0 && done ? 0 : want && steps.some((s) => s.id === want) ? want : walk && seen.some((s) => s.id === walk) ? walk : live || bad ? last?.id ?? null : 0;
   const cur = id ? steps.find((s) => s.id === id) : null, pic = cur && (cur.file ? cur : seen.filter((s) => s.id < cur.id).at(-1)), seq = useRef(0), since = useRef(0), bar = useRef(), host = document.getElementById("overlay");
   const was = useRef(live); useEffect(() => { if (live && !was.current) { setWant(null); setPlay(false); setWalk(null); } was.current = live; }, [live]);
-  const u = pic ? url(pid, name, pic) : null;
+  const u = pic ? url(pid, name, pic) : null, leave = useS((s) => s.leave);
+  useEffect(() => { v.el.addEventListener("pointerdown", stay); v.el.addEventListener("wheel", stay, { passive: true }); return () => { stay(); v.el.removeEventListener("pointerdown", stay); v.el.removeEventListener("wheel", stay); }; }, [v]);
+  useEffect(() => { if (!leave) return; const h = setTimeout(out, 8000); return () => clearTimeout(h); }, [leave, walk, shown]);      // 有一步的画面一直没有取到，也不会停在这里
   useEffect(() => {
     if (!u) return;
     const n = ++seq.current; setLoad(true);
@@ -54,16 +58,18 @@ export default function Steps({ v, c, pid, on, steps, live, log, name, children 
     return () => clearTimeout(h);
   }, [play, shown, pic?.id, seen.length]);
   useEffect(() => {
-    if (want !== null || play || !seen.length) return;
-    if (walk === null) { if (live) { const t = Date.now() / 1000 - 4; setWalk((seen.find((s) => (s.start || 0) + (s.seconds || 0) > t) || last).id); } return; }      // 划到一半才打开这一页：从刚做完的那一步看起
+    if (want !== null || play) return;
+    if (!live && (walk === null || !seen.length)) { out(); return; }
+    if (!seen.length) return;
+    if (walk === null) { const t = Date.now() / 1000 - 4; return setWalk((seen.find((s) => (s.start || 0) + (s.seconds || 0) > t) || last).id); }      // 划到一半才打开这一页：从刚做完的那一步看起
     const i = seen.findIndex((s) => s.id === walk), next = seen[i + 1];
     if (i < 0) return setWalk(null);
     if (shown !== walk || !next && live) return;                      // 画面还没出来，或者已经追上了
-    const h = setTimeout(() => setWalk(next ? next.id : null), Math.max(HOLD - (Date.now() - since.current), 0)); if (next) frame(url(pid, name, next)).catch(() => {});
+    const h = setTimeout(() => { if (next) setWalk(next.id); else if (!out()) setWalk(null); }, Math.max(HOLD - (Date.now() - since.current), 0)); if (next) frame(url(pid, name, next)).catch(() => {});
     return () => clearTimeout(h);
-  }, [want, play, live, walk, shown, seen]);
+  }, [want, play, live, walk, shown, seen, leave]);
   useEffect(() => { const b = bar.current, e = b?.querySelector(live && want === null && (!walk || walk === last?.id) ? ".run" : ".on") || b?.querySelector(".on"); if (e) { const x = e.getBoundingClientRect(), y = b.getBoundingClientRect(), w = x.width + 8, d = Math.min(x.left - w - y.left, 0) || Math.max(x.right + w - y.right, 0); if (d) b.scrollBy({ left: d, behavior: "smooth" }); } }, [id, steps]);      // 不能用 scrollIntoView：它会把外面的画面也一起推走
-  const go = (k) => { setPlay(false); setWalk(null); setWant(live && k === last?.id ? null : k); }, start = () => { if (play) return setPlay(false); setWant(seen[0].id); setPlay(true); };
+  const go = (k) => { stay(); setPlay(false); setWalk(null); setWant(live && k === last?.id ? null : k); }, start = () => { stay(); if (play) return setPlay(false); setWant(seen[0].id); setPlay(true); };
   const runs = useMemo(() => { const m = new Map(); for (const s of steps) { const k = s.run + "|" + s.body; if (!m.has(k)) m.set(k, { body: s.body, tool: s.tool, list: [] }); m.get(k).list.push(s); } return [...m.values()]; }, [steps]), many = new Set(runs.filter((r) => r.list[0].key !== "check").map((r) => r.body)).size > 1;
   const no = new Map(steps.map((s, i) => [s.id, i + 1])), busyStep = steps.find((s) => s.state === "run"), Final = children;
   // 正在用外面的软件划：把它的窗口放到画面旁边。用户在看前面某一步时，放那一步当时的样子

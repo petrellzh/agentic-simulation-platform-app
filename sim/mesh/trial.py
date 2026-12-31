@@ -40,14 +40,15 @@ def run(say, key="icem") -> dict:
     kinds = {k: v[0] for k, v in choose.KIND.items()} if key == "icem" else {"structured": "叶片通道"}
     try:
         for kind, name in kinds.items():
-            t, c = time.time(), Case(top / kind)
+            t, c, told = time.time(), Case(top / kind), []
             try:
                 say(f"{name}：准备一个小例子")
                 c.geometry(SHAPE if key == "icem" else BLADE)
                 c.setup({**SET, "mesh": {"quality": "coarse", **({"size": 2, "kind": kind} if key == "icem" else {}), "mesher": key}})
-                w = c.mesh(lambda x: say(f"{name}：{x}"))
+                w = c.mesh(lambda x: (told.append(x), say(f"{name}：{x}")))
                 q, b = w["quality"]["air"], w["bodies"]["air"]
-                items.append({"name": name, "ok": bool(q.get("usable", True)), "text": f"{b['cells']:,} 个单元，最大非正交角 {q['max_non_ortho'] or 0:.0f}°，OpenFOAM 检查{'通过' if q['ok'] else '有问题'}" + (f"。{b['note']}" if b.get("note") else ""), "seconds": round(time.time() - t, 1)})
+                back = next((f"。{x.split('：', 1)[-1]}" for x in told if "改在后台" in x), "")      # 开着窗口没有做成，在后台做成了
+                items.append({"name": name, "ok": bool(q.get("usable", True)), "text": f"{b['cells']:,} 个单元，最大非正交角 {q['max_non_ortho'] or 0:.0f}°，OpenFOAM 检查{'通过' if q['ok'] else '有问题'}" + (f"。{b['note']}" if b.get("note") else "") + back, "seconds": round(time.time() - t, 1)})
             except SimError as e:
                 items.append({"name": name, "ok": False, "text": str(e).split("\n完整记录在")[0][:700], "seconds": round(time.time() - t, 1)})
         ok = all(x["ok"] for x in items)

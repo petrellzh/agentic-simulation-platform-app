@@ -427,6 +427,8 @@ def session(path, window):
         raise SystemExit("batch mode: the last command of the session must be >quit")
     if k := os.environ.get("EMU_CLOSE"):                              # 装作用户在某一步关掉了窗口
         text = text.replace(f'! sim_note("AT {k}");\n', f'! sim_note("AT {k}");\n> closed\n')
+    if window and (k := os.environ.get("EMU_BAD")):                   # 装作开着窗口时有一步做不成，在后台没有问题
+        text = text.replace(f'! sim_note("AT {k}");\n', f'! sim_note("AT {k}");\n> broken\n')
     Path("emulator.pl").write_text(translate(text), encoding="ascii")
     w = None
     if window:

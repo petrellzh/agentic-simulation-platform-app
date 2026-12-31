@@ -16,7 +16,7 @@ sys.path[:0] = [str(HERE.parents[1])]
 from sim import config
 from sim.config import SimError
 from sim.foam import runtime
-from sim.mesh import find, trial
+from sim.mesh import find, trace, trial
 from sim.pipeline import Case
 
 bad = []
@@ -104,6 +104,14 @@ def route():
         check("许可证" in str(e), "没有许可证时说清楚：" + str(e).splitlines()[0])
     finally:
         os.environ.pop("EMU_LICENSE")
+    os.environ["EMU_BAD"] = "edges"
+    try:
+        c, told = small("窗口出错", "structured"), []
+        m = c.mesh(told.append)
+        back = [s for s in trace.load(c.dir) if s["state"] == "fail"]
+        check(m["quality"]["air"]["usable"] and len(back) == 1 and "改在后台" in back[0]["note"], f"开着窗口时出错，改在后台从头做完：{back[0]['title'] if back else '没有留下记录'}，{m['cells']} 个单元")
+    finally:
+        os.environ.pop("EMU_BAD")
     os.environ["EMU_WAIT"] = "300"
     c, job, t = small("停止", "structured"), runtime.Job(), time.time()
     threading.Timer(4, job.stop).start()

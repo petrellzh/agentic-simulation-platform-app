@@ -166,6 +166,15 @@ def windows(key, show):
     fails({"EMU_LICENSE": "fail"}, ("许可证",), "没有许可证")
     if show:
         fails({"EMU_CLOSE": "topology" if key == "turbogrid" else "b2b"}, ("关掉",), "窗口被关掉")
+        os.environ["EMU_BAD"] = "mesh" if key == "turbogrid" else "3d"
+        try:
+            c, told = case(f"{n} 窗口出错", key), []
+            m = c.mesh(told.append)
+            S = trace.load(c.dir)
+            back = [s for s in S if s["state"] == "fail"]
+            check(m["quality"]["air"]["usable"] and len(back) == 1 and "改在后台" in back[0]["note"] and any("改在后台" in x for x in told), f"{n} 开着窗口时出错，改在后台从头做完：{' → '.join(s['title'] + ('（没有做成）' if s in back else '') for s in S)}")
+        finally:
+            os.environ.pop("EMU_BAD")
     if key == "turbogrid":
         os.environ["EMU_WAIT"] = "300"
         c, job, t = case(f"{n} 停止", key), runtime.Job(), time.time()

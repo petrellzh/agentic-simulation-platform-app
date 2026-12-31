@@ -109,7 +109,7 @@ class Quiet:
 
     def __call__(self, *a, **k):
         return self
-    start = begin = stage = skip = swap = fail = wait = close = note = peek = look = later = __call__
+    start = begin = stage = skip = swap = fail = again = wait = close = note = peek = look = later = __call__
 
 
 def of(say):
@@ -283,6 +283,14 @@ class Recorder:
                 else:
                     self._send(s)
             self._drop()
+
+    def again(self, key, why):
+        """从 key 这一步起重来一遍：正在做的那一步写上为什么没有做成，后面重新排上同样的几步。"""
+        with self.lock:
+            old = [s for s in self.steps if s["run"] == self.run]
+            i = next((i for i, s in enumerate(old) if s["key"] == key), 0)
+            self.fail(why)
+            self.start(old[0]["body"], old[0]["tool"], [s["key"] for s in old[i:]], names={s["key"]: (s["title"], s["why"]) for s in old})
 
     def wait(self):
         """等排队的画面都做完：删掉或者改写它要读的文件之前调用。"""

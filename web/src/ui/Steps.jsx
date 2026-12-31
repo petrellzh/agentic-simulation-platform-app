@@ -67,11 +67,11 @@ export default function Steps({ v, c, pid, on, steps, live, log, name, children 
   const runs = useMemo(() => { const m = new Map(); for (const s of steps) { const k = s.run + "|" + s.body; if (!m.has(k)) m.set(k, { body: s.body, tool: s.tool, list: [] }); m.get(k).list.push(s); } return [...m.values()]; }, [steps]), many = new Set(runs.filter((r) => r.list[0].key !== "check").map((r) => r.body)).size > 1;
   const no = new Map(steps.map((s, i) => [s.id, i + 1])), busyStep = steps.find((s) => s.state === "run"), Final = children;
   // 正在用外面的软件划：把它的窗口放到画面旁边。用户在看前面某一步时，放那一步当时的样子
-  const show = useS((s) => s.settings?.mesher_window), [size, setSize] = useState("half"), at = steps.findLast((s) => s.state !== "wait"), prog = live && show && desktop?.window && !desktop.mac && at?.state !== "fail" && !/-back$/.test(at?.key) ? soft(at?.key) : null, shot = cur?.image && (!prog || want !== null), side = document.getElementById("cast");
+  const show = useS((s) => s.settings?.mesher_window), [size, setSize] = useState("half"), at = steps.findLast((s) => s.state !== "wait"), prog = live && show && desktop?.window && !desktop.mac && !steps.some((s) => s.back && s.run === at?.run) && at?.state !== "fail" && !/-back$/.test(at?.key) ? soft(at?.key) : null, shot = cur?.image && (!prog || want !== null), side = document.getElementById("cast");
   return <>
     <div className="st-box">
       <div className="st-cap">{cur ? <><b>{`第 ${no.get(cur.id)} 步　${cur.title}`}</b>{name !== c.name && <span className="tagk">{name === "main" ? "主方案" : name}</span>}{many && <span className="tagk">{cur.body}</span>}<p title={cur.why}>{cur.note && cur.state === "fail" ? cur.note : cur.why}</p></> : live ? <><b>{busyStep?.title || "正在准备"}</b><p>{busyStep?.why || "平台正在读取几何，马上开始"}</p></> : <><b>成品网格</b><p>{seen.length ? "点下面任何一步，看当时网格是什么样；也可以从头回放一遍。" : "这个网格没有留下过程记录，重新划一次就有了。"}</p></>}
-        {(load || cur && pic && pic !== cur && cur.state !== "done") && <Spin />}
+        {(load || cur && pic && pic !== cur && (cur.state === "run" || cur.state === "draw")) && <Spin />}
         {pic?.both && cur && <Seg small value={whole} items={[[false, "剖开"], [true, "整体"]]} onChange={setWhole} />}
         {live && want !== null && <Btn small icon={Radio} onClick={() => { setPlay(false); setWant(null); }}>跟着进度走</Btn>}</div>
       <div className="st-row">{seen.length > 1 && <button className="st-play" title={play ? "停在这一步" : "从头回放"} aria-label={play ? "停在这一步" : "从头回放"} onClick={start}>{play ? <Pause size={15} /> : <Play size={15} />}</button>}

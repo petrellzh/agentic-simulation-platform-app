@@ -92,6 +92,11 @@ jobs:
         run: |
           $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"
           & "$r\python\python.exe" tests/mpi.py
+      - name: 商业划网格软件出错的各种情况
+        if: always() && env.HOME2 != ''
+        run: |
+          $r = "$env:HOME2\智能体 软件\resources"; $env:SIM_RUNTIME = "$r\solvers"
+          & "$r\python\python.exe" tests/outside.py
       - name: 每种网格方法、修补、语音、官方算例
         if: always() && env.HOME2 != ''
         run: |

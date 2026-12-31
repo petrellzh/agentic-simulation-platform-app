@@ -329,6 +329,8 @@ if __name__ == "__main__":
     old_python(text)
     if k := os.environ.get("EMU_CLOSE"):                              # 装作用户在某一步关掉了窗口
         text = text.replace(f'    note("AT {k}")\n', f'    note("AT {k}")\n    os._exit(0)\n')
+    if not batch and (k := os.environ.get("EMU_BAD")):                # 装作开着窗口时有一步做不成，在后台没有问题
+        text = text.replace(f'    note("AT {k}")\n', f'    note("AT {k}")\n    raise RuntimeError("the window cannot do this")\n')
     w = None
     if not batch:
         from window import Window

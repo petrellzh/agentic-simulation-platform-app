@@ -116,6 +116,9 @@ jobs:
       - name: 导入七种格式的几何文件
         if: matrix.part == 1
         run: '"$PY" tests/imports.py'
+      - name: 商业划网格软件出错的各种情况
+        if: always() && matrix.part == 1 && env.PY != ''
+        run: '"$PY" tests/outside.py'
       - name: 每种网格方法、修补、语音、官方算例
         if: always() && matrix.part == 1 && env.PY != ''
         run: '"$PY" tests/features.py'

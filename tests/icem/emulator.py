@@ -815,4 +815,6 @@ if __name__ == "__main__":
     old_tcl(text)
     if k := os.environ.get("EMU_CLOSE"):                              # 装作用户在某一步关掉了窗口
         text = text.replace(f'sim_step {k}\n', "exit\n")
+    if window and (k := os.environ.get("EMU_BAD")):                   # 装作开着窗口时有一步做不成，在后台没有问题
+        text = text.replace(f'sim_step {k}\n', f'proc sim_{k} {{}} {{error "the window cannot do this"}}\nsim_step {k}\n')
     Icem(os.environ[roots[0]], window).t.eval(text)

@@ -3,7 +3,7 @@
  "about": "7 片叶片的轴流风扇，取一个叶片通道，看增压和叶尖间隙里的漏流",
  "physics": "flow",
  "order": 9,
- "minutes": 1,
+ "minutes": 4,
  "note": "轮毂直径 100 mm，机匣直径 200 mm，3000 rpm，进风 15 m/s，叶尖间隙 1 mm。电脑里装了 TurboGrid 或 AutoGrid5 时，可以选它们来划。",
  "ask": [
   "开始计算，告诉我增压、扭矩和效率",

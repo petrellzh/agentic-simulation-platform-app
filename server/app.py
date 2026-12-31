@@ -365,9 +365,11 @@ def mesh_bin(pid: str, axis: int | None = None, at: float = 0.5, side: int = 1):
 def step_bin(pid: str, name: str, case: str | None = None):
     """划网格某一步的画面（存的时候就压缩过），或者软件自己存的图片。"""
     f = tools.inside(store.get(pid).case(case).dir / "网格" / "过程", name)
-    if not f.is_file():
+    try:
+        b = f.read_bytes()                                            # 一次读完：做到一半的画面随时会被新的换掉
+    except OSError:
         raise SimError("没有这一步的画面")
-    return FileResponse(f, media_type="application/octet-stream", headers={"Content-Encoding": "gzip"}) if f.suffix == ".bin" else FileResponse(f)
+    return Response(b, media_type="application/octet-stream", headers={"Content-Encoding": "gzip"}) if f.suffix == ".bin" else Response(b, media_type="image/png" if f.suffix == ".png" else "image/jpeg")
 
 
 @app.post("/api/projects/{pid}/step/{sid}/image")

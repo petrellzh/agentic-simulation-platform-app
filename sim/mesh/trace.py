@@ -326,7 +326,7 @@ class Recorder:
                     self.used += len(z)
                     s["file"], s["both"] = f.name, any(g["look"] == "rest" for g in p.groups)
                     if old and old != f.name:
-                        config.remove(self.out / old)
+                        self._drop_later(self.out / old)
                     s["facts"] = [*s["facts"], *p.facts, *([["非正交角超过 60° 的面", f"{p.tally[0]:,} 个（共 {p.tally[1]:,} 个）" if p.tally[0] else "没有"]] if p.tally else [])]
                     if p.scale:
                         s["scale"] = p.scale
@@ -344,6 +344,20 @@ class Recorder:
                 self._send(s)
             self.q.task_done()
         self.q.task_done()
+
+    @staticmethod
+    def _drop_later(f: Path, wait=5):
+        """换下来的画面过几秒再删：界面这时可能正在取它。"""
+        def drop():
+            try:
+                if f.stat().st_mtime_ns == t:                         # 名字又被新的一次用上了，就不删
+                    f.unlink()
+            except OSError:
+                pass
+        t = f.stat().st_mtime_ns
+        h = threading.Timer(wait, drop)
+        h.daemon = True
+        h.start()
 
     def _send(self, s):
         if self.show:

@@ -1,7 +1,7 @@
 """试一下电脑里的划网格软件：划一个小例子，把启动、划网格、导出、OpenFOAM 读入整条路走一遍。
 ICEM CFD 划结构化和非结构化各一个，TurboGrid、AutoGrid5 划一个小的叶片通道。
 
-没有通过时，把用到的脚本和日志打成一个压缩包，方便查原因。里面只有这个小例子，没有用户的模型。
+没有通过，或者开着窗口没有做成、退到后台才做成时，把用到的脚本和日志打成一个压缩包，方便查原因。里面只有这个小例子，没有用户的模型。
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def run(say, key="icem") -> dict:
     if not p["usable"]:
         raise SimError(p["why"] or f"没有找到 {p['name']}")
     from ..pipeline import Case
-    top, items = Path(tempfile.mkdtemp(prefix="try-", dir=config.tempdir())), []
+    top, items, shy = Path(tempfile.mkdtemp(prefix="try-", dir=config.tempdir())), [], False
     kinds = {k: v[0] for k, v in choose.KIND.items()} if key == "icem" else {"structured": "叶片通道"}
     try:
         for kind, name in kinds.items():
@@ -47,12 +47,13 @@ def run(say, key="icem") -> dict:
                 c.setup({**SET, "mesh": {"quality": "coarse", **({"size": 2, "kind": kind} if key == "icem" else {}), "mesher": key}})
                 w = c.mesh(lambda x: (told.append(x), say(f"{name}：{x}")))
                 q, b = w["quality"]["air"], w["bodies"]["air"]
-                back = next((f"。{x.split('：', 1)[-1]}" for x in told if "改在后台" in x), "")      # 开着窗口没有做成，在后台做成了
+                back = next((f"。{x.split('：', 1)[-1]}" for x in told if "，改在后台" in x), "")      # 开着窗口没有做成，在后台做成了
+                shy = shy or bool(back)
                 items.append({"name": name, "ok": bool(q.get("usable", True)), "text": f"{b['cells']:,} 个单元，最大非正交角 {q['max_non_ortho'] or 0:.0f}°，OpenFOAM 检查{'通过' if q['ok'] else '有问题'}" + (f"。{b['note']}" if b.get("note") else "") + back, "seconds": round(time.time() - t, 1)})
             except SimError as e:
                 items.append({"name": name, "ok": False, "text": str(e).split("\n完整记录在")[0][:700], "seconds": round(time.time() - t, 1)})
         ok = all(x["ok"] for x in items)
-        return {"ok": ok, "items": items, "version": p["version"], "file": "" if ok else pack(top, p, items)}
+        return {"ok": ok, "items": items, "version": p["version"], "file": "" if ok and not shy else pack(top, p, items)}
     finally:
         shutil.rmtree(top, ignore_errors=True)
 

@@ -15,12 +15,15 @@ sleep = time.sleep                                                    # 替身�
 
 
 class Window:
-    def __init__(self, title, back="#e9edf2"):
+    def __init__(self, title, back="#e9edf2", full=False):
+        """full：占满整个屏幕，把平台的窗口盖住。真的软件打开时常常这样，平台照样要录得到。"""
         t = self.t = tkinter.Tk()
         t.title(title)
         t.geometry("900x620+40+40")
         self.cv = tkinter.Canvas(t, bg=back, highlightthickness=0)
         self.cv.pack(fill="both", expand=True)
+        if full:
+            t.state("zoomed") if os.name == "nt" else t.geometry(f"{t.winfo_screenwidth()}x{t.winfo_screenheight()}+0+0")
         t.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))            # 用户关掉窗口：真的软件也就退出了
         t.update()
         managed(t)

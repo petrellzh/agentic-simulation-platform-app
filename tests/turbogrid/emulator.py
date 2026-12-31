@@ -433,7 +433,7 @@ def session(path, window):
     w = None
     if window:
         from window import Window
-        w = Window("TurboGrid  (stand-in for tests)")
+        w = Window("TurboGrid  (stand-in for tests)", full=True)
     T = Turbo(w)
     T.do_closed = lambda a: os._exit(0)
     p = subprocess.Popen([perl(), "emulator.pl"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)

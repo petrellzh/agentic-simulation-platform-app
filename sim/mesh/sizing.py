@@ -114,8 +114,9 @@ class Tets:
         return self.V * np.mean(9.0 / z**3)
 
 
-def gaps(case, info, body, names=None):
-    """每个面到同一流体域里对面壁的距离（中位数）：从面上撒点沿内法向射线。返回 面编号 -> 距离。"""
+def gaps(case, info, body, behind=False):
+    """每个面到同一流体域里对面壁的距离（中位数）：从面上撒点沿内法向射线。返回 面编号 -> 距离。
+    behind 时往外射，量的是面背后那一片（翅片、隔板）有多厚；背后是空的就没有这一项。"""
     import pyvista as pv
     import vtk
     d = face_data(case)
@@ -134,7 +135,7 @@ def gaps(case, info, body, names=None):
     L = float(np.linalg.norm(np.ptp(P, axis=0)))
     rng = np.random.default_rng(3)
     t, x, pc, sub, cid = vtk.mutable(0.0), [0.0] * 3, [0.0] * 3, vtk.mutable(0), vtk.mutable(0)
-    out = {}
+    out, way = {}, 1 if behind else -1
     for f in mine:
         i = np.flatnonzero(F == f["id"])
         if not len(i) or not a[i].sum():
@@ -145,7 +146,7 @@ def gaps(case, info, body, names=None):
         p = (1 - r) * q[:, 0] + r * (1 - s) * q[:, 1] + r * s * q[:, 2]
         hit = []
         for j in range(9):
-            if loc.IntersectWithLine(p[j] - n[k[j]] * 1e-5 * L, p[j] - n[k[j]] * 2 * L, 1e-9 * L, t, x, pc, sub, cid):
+            if loc.IntersectWithLine(p[j] + way * n[k[j]] * 1e-5 * L, p[j] + way * n[k[j]] * 2 * L, 1e-9 * L, t, x, pc, sub, cid):
                 hit.append(float(np.linalg.norm(np.array(x) - p[j])))
         if hit:
             out[f["id"]] = float(np.median(hit))

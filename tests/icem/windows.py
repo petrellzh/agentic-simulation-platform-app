@@ -67,7 +67,7 @@ def scan():
     igg = disk / "yy1" / "yy2" / "yy3" / "yy4" / "NUMECA" / "fine171" / "bin64" / "iggx86_64.exe"      # 靠开始菜单的快捷方式
     igg.parent.mkdir(parents=True)
     igg.write_bytes(b"")
-    lnk = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "NUMECA software" / "IGG.lnk"
+    lnk = Path(os.environ["ProgramData"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "NUMECA software" / "IGG.lnk"      # 英文系统存快捷方式时不认中文路径，用公共的开始菜单
     lnk.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["powershell", "-NoProfile", "-Command", f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}'); $s.TargetPath='{igg}'; $s.Save()"], check=True)
     x = seen("numeca")
@@ -115,7 +115,10 @@ def route():
         check(time.time() - t < 30 and left in ("", "0"), f"启动以后点停止：{time.time() - t:.0f} 秒停下，后台没有留下它的进程（{left or 0}）")
     finally:
         os.environ.pop("EMU_WAIT")
-    # 圆管层流：两种网格都导进 OpenFOAM 算，和泊肃叶公式比
+    # 圆管层流：两种网格都导进 OpenFOAM 算，和泊肃叶公式比。这时用装在中文文件夹里的那一份
+    far = fake(str(Path(os.environ.get("SystemDrive", "C:") + "\\") / "软件 备份" / "LMM"), "v221")
+    config.save_settings(meshers={"icem": str(far)})
+    check(Path(seen()["root"]) == far, "指定位置以后用指定的那一份，路径里有中文和空格")
     for kind in ("structured", "unstructured"):
         c = Case(TOP / f"圆管 {kind}")
         c.geometry('unit("mm")\nfluid("w", cq.Workplane("YZ").circle(5).extrude(100))\nname("inlet","<X"); name("outlet",">X"); name("wall","rest")')

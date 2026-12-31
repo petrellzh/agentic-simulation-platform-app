@@ -533,10 +533,13 @@ class Icem:
         w = Path("cf").resolve()
         w.mkdir(exist_ok=True)
         cf.write_fms(w / "body.fms", P, T, F, fams, feature_edges(P, T, F))
-        d = {"surfaceFile": "body.fms", "maxCellSize": self.gmax, "localRefinement": {f: {"cellSize": v} for f, v in want.items() if v < 0.93 * self.gmax}}
+        for i, n in enumerate(fams):                                  # ICEM 只要三角形不比薄片厚就行；cfMesh 要在薄片里放得下一个完整的格子，否则会把那一片抹掉
+            r = want[n] / behind(P, T, F == i)
+            want[n] /= 1 if r > 1.1 or r <= 0.5 else 2 if r <= 1 else 4
+        d = {"surfaceFile": "body.fms", "maxCellSize": self.gmax, "localRefinement": {f: {"cellSize": 1.01 * v} for f, v in want.items() if v < 0.93 * self.gmax}}      # 正好相等时 cfMesh 会多划细一级
         zones = {}
         for i, (p, s) in enumerate(G["zones"]):
-            zones |= cf.box(f"z{i}", p.min(0), p.max(0), s * ref)
+            zones |= cf.box(f"z{i}", p.min(0), p.max(0), 1.01 * s * ref)
         if zones:
             d["objectRefinements"] = zones
         if layers:
@@ -592,6 +595,26 @@ class Icem:
         if os.environ.get("EMU_EXPORT") == "fail":
             raise Bad("export failed")
         export(a)
+
+
+def behind(P, T, of) -> float:
+    """这个面背后的那一片有多厚：从几个三角形的中心往外射线，取中位数；背后是空的就是无穷大。"""
+    a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+    n = np.cross(b - a, c - a)
+    own = np.flatnonzero(of)
+    own = own[np.argsort(-np.linalg.norm(n[own], axis=1))[:9]]
+    out = []
+    for i in own:
+        d, o = n[i] / np.linalg.norm(n[i]), (a[i] + b[i] + c[i]) / 3
+        h = np.cross(d, c - a)
+        with np.errstate(all="ignore"):
+            f = 1 / np.einsum("ij,ij->i", b - a, h)
+            s = o - a
+            u, q = f * np.einsum("ij,ij->i", s, h), np.cross(s, b - a)
+            v, t = f * (q @ d), f * np.einsum("ij,ij->i", c - a, q)
+        t = t[(u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6 * np.ptp(P, axis=0).max())]
+        out.append(t.min() if len(t) else math.inf)
+    return float(np.median(out))
 
 
 def faces(P, H, Q, tag, names) -> dict:

@@ -67,10 +67,11 @@ class Net:
         return along(self.V, self.E, a, b, t)
 
     # ------------------------------------------------------------ 定段数和分布
-    def size(self, h, faces, first=None, ratio=1.2, zones=(), growth=1.2, cap=1e6, most=None, tilt=0.3, hold=True):
+    def size(self, h, faces, first=None, ratio=1.2, zones=(), growth=1.2, cap=1e6, most=None, tilt=0.3, hold=True, jump=3.0):
         """h 整体尺寸；faces {面编号: 尺寸}；first {面编号: 第一层厚度}；zones [(判断点在不在里面的函数, 尺寸)]。
         单元数超过 cap 就把尺寸整体放大，第一层也跟着加厚；hold 是第一层不许动。返回 (尺寸放大的倍数, 第一层加厚的倍数)。
-        tilt: 平行的边疏密不同时，格子最多斜多少（正切值），0 是同一组的边两头都一样密。"""
+        tilt: 平行的边疏密不同时，格子最多斜多少（正切值），0 是同一组的边两头都一样密。
+        jump: 一条边接着另一条边往前走时，接头两边的格子最多差几倍。"""
         first, ne = first or {}, len(self.edges)
         g = max(growth - 1, 0.05)
         t = np.linspace(0, 1, 33)
@@ -117,6 +118,7 @@ class Net:
                 if len(i) > 1:
                     pairs.append((i, side, tilt * math.log(rate[i[0], side]) * np.linalg.norm(self.V[v][:, None] - self.V[v][None], axis=2) / u))
         rate = turn(rate)
+        joint = self.joints(P)
         grow = np.log(rate)
         lng, lnr = math.log1p(g), grow / (rate - 1)
         one = np.array([e in self.one for e in self.edges])
@@ -127,10 +129,19 @@ class Net:
             """尺寸放大 k 倍时每一组要分几段，每条边两头的格子多大。"""
             c = np.minimum(corner, h) * k
             c = (c + g * dist).min(1) if dist is not None else c
-            e = turn(np.minimum(wall * thick(k), np.stack([c[A], c[B]], 1)))
-            for i, side, d in pairs:
-                e[i, side] = (e[i, side] * np.exp(np.minimum(d / k, 50))).min(1)
-            e = turn(e)
+            e = np.minimum(wall * thick(k), np.stack([c[A], c[B]], 1))
+            for _ in range(4):
+                old = e.copy()
+                if len(joint):                                        # 绕过尖角的两段接得上：壁面上方那一格很薄，拐过去也不能一下子变大
+                    i, a, j, b = joint.T
+                    np.minimum.at(e, (i, a), jump * old[j, b])
+                    np.minimum.at(e, (j, b), jump * old[i, a])
+                e = turn(e)
+                for i, side, d in pairs:
+                    e[i, side] = (e[i, side] * np.exp(np.minimum(d / k, 50))).min(1)
+                e = turn(e)
+                if np.allclose(e, old, rtol=0.02):
+                    break
             s = np.minimum(np.minimum(own, h)[:, None], near) * k
             s = np.minimum(s, np.minimum(c[A][:, None] * lng / g + lng * X, c[B][:, None] * lng / g + lng * (L[:, None] - X)))
             s = np.minimum(s, np.minimum((e * lnr)[:, :1] + grow[:, :1] * X, (e * lnr)[:, 1:] + grow[:, 1:] * (L[:, None] - X)))
@@ -152,6 +163,17 @@ class Net:
         self.L, self.ends, self.rate = L, ends, rate
         self.law = [law(int(n), float(l), *map(float, (e[0], r[0], e[1], r[1]))) for n, l, e, r in zip(self.N, L, ends, rate)]
         return k, thick(k)
+
+    def joints(self, P):
+        """首尾相接、方向差不多的边：[边, 哪一头, 边, 哪一头]。P 是每条边上的点。"""
+        at, out = {}, []
+        for i, (a, b) in enumerate(self.edges):
+            if (a, b) not in self.one:
+                for v, s, q in ((a, 0, P[i, 1] - P[i, 0]), (b, 1, P[i, -2] - P[i, -1])):
+                    at.setdefault(v, []).append((i, s, q / max(np.linalg.norm(q), 1e-300)))
+        for r in at.values():
+            out += [(i, s, j, t) for n, (i, s, p) in enumerate(r) for j, t, q in r[n + 1:] if p @ q < -0.8]
+        return np.array(out, int).reshape(-1, 4)
 
     def cells(self) -> int:
         return int(sum(np.prod([float(self.N[self.at[min(h[a], h[b]), max(h[a], h[b])]]) for a, b in (r[0] for r in RIB)]) for h in self.H))

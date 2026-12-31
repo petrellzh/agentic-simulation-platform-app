@@ -80,7 +80,7 @@ async function example(name) {
   await click("新建项目"); await click(title, ".exs button");
   const p = await until(async () => (await api("GET", "/api/projects")).find((x) => !old.includes(x.id)), 20); if (!p) throw new Error("没有建出项目");
   await sleep(1); let q = await idle(p.id, 180); if (!check(q.case.status.geometry === "ok", `${title}：建出几何`)) throw new Error(JSON.stringify(q.messages.slice(-1)).slice(0, 800));
-  if (n === "fan" && tool) { await api("POST", `/api/projects/${p.id}/act`, { what: "geometry", params: { turn: -8 } }); q = await idle(p.id, 180); check(q.case.status.geometry === "ok" && q.case.params.turn.value === -8, `${title}：改参数，叶片少转 8°（测试替身划不好太斜的叶片）`); await api("POST", `/api/projects/${p.id}/act`, { what: "setup", changes: { run: { iterations: 120 } } }); await idle(p.id, 60); }
+  if (n === "fan" && tool) { await api("POST", `/api/projects/${p.id}/act`, { what: "geometry", params: { turn: -8 } }); q = await idle(p.id, 180); check(q.case.status.geometry === "ok" && q.case.params.turn.value === -8, `${title}：改参数，叶片少转 8°（测试替身划不好太斜的叶片）`); }
   await click("几何", ".tabs button"); await sleep(3); await shot(`${n}-几何`);
   await click("计算", ".tabs button"); await click("开始计算"); if (!check(await until(() => js("return !!document.querySelector('.mesher .m-tools')"), 60), `${title}：划网格之前弹出窗口，让用户选工具和网格类型`)) throw new Error((await text()).slice(-600));
   const tools = await js("return [...document.querySelectorAll('.m-tool')].map((x)=>x.innerText.replace(/\\s+/g,' ')).join('；')"); say("       能选的工具：", tools); if (tool) { await click(await js("return [...document.querySelectorAll('.m-tool b')].map((x)=>x.innerText).find((x)=>x.startsWith(" + JSON.stringify(SOFT[tool]) + "))||" + JSON.stringify(SOFT[tool])), ".m-tool button"); await sleep(0.5); }
@@ -91,6 +91,7 @@ async function example(name) {
   if (tool) check(q.case.way.includes(SOFT[tool].replace("NUMECA ", "")) && Object.values(q.case.mesh.bodies).some((b) => b.mesher === tool), `${title}：网格是用选的 ${SOFT[tool]} 划的（${q.case.way}）`);
   await steps(n, p.id, q.case, tool, !played); played = true;
   rows.push({ name: n, title, way: q.case.way, seconds: s, run: q.case.run, summary: await api("GET", `/api/projects/${p.id}/summary`) }); fs.writeFileSync(path.join(out, "结果.json"), JSON.stringify(rows, null, 1));
+  if (n === "fan") { const v = Object.fromEntries(rows.at(-1).summary.key.map((k) => [k.label, k.value])); check(q.case.run.converged && v["总压升高"] > 20 && v["效率"] > 40 && v["效率"] < 95, `${title}：${q.case.run.steps} 步算稳，总压升高 ${v["总压升高"]?.toFixed(1)} Pa，效率 ${v["效率"]?.toFixed(1)}%`); }
   await click("网格", ".tabs button"); await sleep(3); await shot(`${n}-网格`);
   await click("结果", ".tabs button"); await sleep(5); await shot(`${n}-结果`);
   return p.id;
